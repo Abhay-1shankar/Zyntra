@@ -1,0 +1,8 @@
+
+.agents/
+.env
+.env.*
+
+__pycache__/
+*.py[cod]
+AGENTS.md
