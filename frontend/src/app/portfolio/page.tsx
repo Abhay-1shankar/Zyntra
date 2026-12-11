@@ -27,6 +27,7 @@ import {
   Wallet,
   TrendingUp,
   XCircle,
+  SlidersHorizontal,
 } from "lucide-react";
 
 const CONTRACT_MULTIPLIERS: Record<string, number> = {
@@ -39,6 +40,240 @@ const CONTRACT_MULTIPLIERS: Record<string, number> = {
 
 function getMultiplier(symbol: string): number {
   return CONTRACT_MULTIPLIERS[symbol.toUpperCase()] || 1.0;
+}
+
+function RiskEditModal({
+  position,
+  onClose,
+}: {
+  position: PositionItem;
+  onClose: () => void;
+}) {
+  const { getToken } = useAuth();
+  const updatePositionRiskLocally = useMarketStore((s) => s.updatePositionRiskLocally);
+  const [stopLoss, setStopLoss] = React.useState<string>(
+    position.stopLoss !== undefined && position.stopLoss !== null ? String(position.stopLoss) : ""
+  );
+  const [takeProfit, setTakeProfit] = React.useState<string>(
+    position.takeProfit !== undefined && position.takeProfit !== null ? String(position.takeProfit) : ""
+  );
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const slNum = stopLoss.trim() !== "" ? parseFloat(stopLoss) : null;
+  const tpNum = takeProfit.trim() !== "" ? parseFloat(takeProfit) : null;
+  const mult = getMultiplier(position.symbol);
+
+  // Validation against entry price
+  let slInvalid = false;
+  let tpInvalid = false;
+  if (slNum !== null && !isNaN(slNum)) {
+    if (position.side === "buy" && slNum >= position.entryPrice) slInvalid = true;
+    if (position.side === "sell" && slNum <= position.entryPrice) slInvalid = true;
+  }
+  if (tpNum !== null && !isNaN(tpNum)) {
+    if (position.side === "buy" && tpNum <= position.entryPrice) tpInvalid = true;
+    if (position.side === "sell" && tpNum >= position.entryPrice) tpInvalid = true;
+  }
+
+  const handleSave = async () => {
+    setError(null);
+    if (slInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Stop Loss must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
+          : `Stop Loss must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
+      );
+      return;
+    }
+    if (tpInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Take Profit must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
+          : `Take Profit must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const token = await getToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/positions/${position.id}/risk`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          stop_loss: slNum !== null && !isNaN(slNum) ? slNum : null,
+          take_profit: tpNum !== null && !isNaN(tpNum) ? tpNum : null,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData.detail || `Failed to update risk (${res.status})`);
+      } else {
+        const updated = await res.json();
+        updatePositionRiskLocally(position.id, {
+          stopLoss: updated.stop_loss !== null && updated.stop_loss !== undefined ? updated.stop_loss : undefined,
+          takeProfit: updated.take_profit !== null && updated.take_profit !== undefined ? updated.take_profit : undefined,
+        });
+        onClose();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error updating position risk");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md bg-[#121214] border border-[#222226] shadow-2xl p-5 flex flex-col gap-4">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between pb-3 border-b border-[#222226]">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[#FCD535]" />
+            <h3 className="font-serif font-bold text-sm text-[#FFFFFF] tracking-tight">
+              Modify Position Risk #{position.orderId || position.id}
+            </h3>
+          </div>
+          <button onClick={onClose} className="text-[#71717A] hover:text-[#FFFFFF] cursor-pointer text-sm">
+            ✕
+          </button>
+        </div>
+
+        {/* Position Context */}
+        <div className="grid grid-cols-3 gap-2 p-2.5 bg-[#0B0B0C] border border-[#222226] text-xs">
+          <div>
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Instrument</span>
+            <div className="font-semibold text-[#FFFFFF] font-sans">
+              {position.symbol} · <span className={position.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"}>{position.side.toUpperCase()}</span>
+            </div>
+          </div>
+          <div>
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Volume</span>
+            <div className="font-mono text-[#F4F4F5] tabular-nums">{position.lots.toFixed(2)} Lots</div>
+          </div>
+          <div className="text-right">
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Entry Price</span>
+            <div className="font-mono text-[#FCD535] tabular-nums font-semibold">${position.entryPrice.toFixed(2)}</div>
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-2 bg-[#F6465D]/10 border border-[#F6465D]/30 text-[#F6465D] text-xs flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-sans leading-tight">{error}</span>
+          </div>
+        )}
+
+        {/* Stop Loss Field */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-sans font-semibold text-[#F6465D]">Stop Loss (SL)</span>
+            {stopLoss && (
+              <button
+                type="button"
+                onClick={() => setStopLoss("")}
+                className="text-[10px] text-[#71717A] hover:text-[#F6465D] cursor-pointer"
+              >
+                Clear SL
+              </button>
+            )}
+          </div>
+          <input
+            type="number"
+            step="0.10"
+            value={stopLoss}
+            onChange={(e) => setStopLoss(e.target.value)}
+            placeholder={position.side === "buy" ? `< ${position.entryPrice.toFixed(2)}` : `> ${position.entryPrice.toFixed(2)}`}
+            className={`h-8 w-full bg-[#0B0B0C] border ${
+              slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#F6465D]"
+            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[10px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Must be below entry price" : "Must be above entry price"}</span>
+            {slNum !== null && !isNaN(slNum) && (
+              <span className={slInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
+                {slInvalid
+                  ? "Invalid trigger"
+                  : `Est: -$${Math.abs(
+                      (position.side === "buy"
+                        ? slNum - position.entryPrice
+                        : position.entryPrice - slNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Take Profit Field */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-sans font-semibold text-[#0ECB81]">Take Profit (TP)</span>
+            {takeProfit && (
+              <button
+                type="button"
+                onClick={() => setTakeProfit("")}
+                className="text-[10px] text-[#71717A] hover:text-[#0ECB81] cursor-pointer"
+              >
+                Clear TP
+              </button>
+            )}
+          </div>
+          <input
+            type="number"
+            step="0.10"
+            value={takeProfit}
+            onChange={(e) => setTakeProfit(e.target.value)}
+            placeholder={position.side === "buy" ? `> ${position.entryPrice.toFixed(2)}` : `< ${position.entryPrice.toFixed(2)}`}
+            className={`h-8 w-full bg-[#0B0B0C] border ${
+              tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#0ECB81]"
+            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[10px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Must be above entry price" : "Must be below entry price"}</span>
+            {tpNum !== null && !isNaN(tpNum) && (
+              <span className={tpInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
+                {tpInvalid
+                  ? "Invalid trigger"
+                  : `Est: +$${Math.abs(
+                      (position.side === "buy"
+                        ? tpNum - position.entryPrice
+                        : position.entryPrice - tpNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Modal Actions */}
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#222226]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs font-sans text-[#A1A1AA] hover:text-[#FFFFFF] bg-[#1C1C1F] border border-[#222226] rounded-none cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving || slInvalid || tpInvalid}
+            onClick={handleSave}
+            className="px-4 py-1.5 text-xs font-sans font-bold uppercase tracking-wider text-black bg-[#FCD535] hover:bg-[#E5C02B] disabled:opacity-50 rounded-none cursor-pointer"
+          >
+            {saving ? "Updating..." : "Save Risk Parameters"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function PortfolioPage() {
@@ -60,6 +295,7 @@ export default function PortfolioPage() {
 
   const [activeTab, setActiveTab] = React.useState<"open" | "history">("open");
   const [closingId, setClosingId] = React.useState<number | null>(null);
+  const [editingRiskPos, setEditingRiskPos] = React.useState<PositionItem | null>(null);
   const [errorNotice, setErrorNotice] = React.useState<string | null>(null);
   const [successNotice, setSuccessNotice] = React.useState<string | null>(null);
 
@@ -439,6 +675,8 @@ export default function PortfolioPage() {
                     <th className="py-2.5 px-3 font-medium text-right">Volume</th>
                     <th className="py-2.5 px-3 font-medium text-right">Entry Price</th>
                     <th className="py-2.5 px-3 font-medium text-right">Current Price</th>
+                    <th className="py-2.5 px-3 font-medium text-right">SL</th>
+                    <th className="py-2.5 px-3 font-medium text-right">TP</th>
                     <th className="py-2.5 px-3 font-medium text-right">Margin</th>
                     <th className="py-2.5 px-3 font-medium text-right">Floating PnL</th>
                     <th className="py-2.5 px-3 font-medium text-right">Return %</th>
@@ -488,6 +726,32 @@ export default function PortfolioPage() {
                         ${pos.liveExitPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}
                       </td>
 
+                      {/* SL */}
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs">
+                        <button
+                          onClick={() => setEditingRiskPos(pos)}
+                          className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
+                          title="Modify Stop Loss & Take Profit"
+                        >
+                          <span className={pos.stopLoss ? "text-[#F6465D] font-medium" : "text-[#71717A]"}>
+                            {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                          </span>
+                        </button>
+                      </td>
+
+                      {/* TP */}
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs">
+                        <button
+                          onClick={() => setEditingRiskPos(pos)}
+                          className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
+                          title="Modify Stop Loss & Take Profit"
+                        >
+                          <span className={pos.takeProfit ? "text-[#0ECB81] font-medium" : "text-[#71717A]"}>
+                            {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                          </span>
+                        </button>
+                      </td>
+
                       {/* Margin */}
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#71717A]">
                         ${pos.marginUsed.toFixed(2)}
@@ -513,15 +777,24 @@ export default function PortfolioPage() {
                         {pos.pnlPercentage.toFixed(2)}%
                       </td>
 
-                      {/* Close Position Action */}
+                      {/* Action */}
                       <td className="py-2.5 px-4 text-center">
-                        <button
-                          onClick={() => handleClosePosition(pos.id)}
-                          disabled={closingId === pos.id}
-                          className="px-2.5 py-1 text-xs font-sans font-medium rounded-none bg-[#F6465D]/15 hover:bg-[#F6465D] text-[#F6465D] hover:text-white border border-[#F6465D]/30 transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {closingId === pos.id ? "CLOSING..." : "CLOSE"}
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => setEditingRiskPos(pos)}
+                            className="px-2 py-1 text-xs font-sans font-medium rounded-none bg-[#1C1C1F] hover:bg-[#222226] text-[#A1A1AA] hover:text-[#FFFFFF] border border-[#222226] transition-colors cursor-pointer"
+                            title="Modify Stop Loss & Take Profit"
+                          >
+                            TP/SL
+                          </button>
+                          <button
+                            onClick={() => handleClosePosition(pos.id)}
+                            disabled={closingId === pos.id}
+                            className="px-2.5 py-1 text-xs font-sans font-medium rounded-none bg-[#F6465D]/15 hover:bg-[#F6465D] text-[#F6465D] hover:text-white border border-[#F6465D]/30 transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            {closingId === pos.id ? "CLOSING..." : "CLOSE"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -551,7 +824,10 @@ export default function PortfolioPage() {
                     <th className="py-2.5 px-3 font-medium text-right">Volume</th>
                     <th className="py-2.5 px-3 font-medium text-right">Entry Price</th>
                     <th className="py-2.5 px-3 font-medium text-right">Exit Price</th>
+                    <th className="py-2.5 px-3 font-medium text-right">SL</th>
+                    <th className="py-2.5 px-3 font-medium text-right">TP</th>
                     <th className="py-2.5 px-3 font-medium text-right">Realized PnL</th>
+                    <th className="py-2.5 px-3 font-medium text-center">Trigger</th>
                     <th className="py-2.5 px-4 font-medium text-right">Closed At</th>
                   </tr>
                 </thead>
@@ -595,6 +871,14 @@ export default function PortfolioPage() {
                           ${(pos.closePrice || pos.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
                         </td>
 
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs text-[#71717A]">
+                          {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs text-[#71717A]">
+                          {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        </td>
+
                         <td
                           className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold ${
                             pnl >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
@@ -602,6 +886,22 @@ export default function PortfolioPage() {
                         >
                           {pnl >= 0 ? "+" : ""}
                           ${pnl.toFixed(2)}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-center">
+                          {pos.closedReason === "sl" || pos.closedReason === "sl_hit" ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30">
+                              SL Hit
+                            </span>
+                          ) : pos.closedReason === "tp" || pos.closedReason === "tp_hit" ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30">
+                              TP Hit
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
+                              Manual
+                            </span>
+                          )}
                         </td>
 
                         <td className="py-2.5 px-4 text-right font-mono text-[11px] text-[#71717A]">
@@ -616,6 +916,14 @@ export default function PortfolioPage() {
           </div>
         )}
       </main>
+
+      {/* Inline Risk Management Modal */}
+      {editingRiskPos && (
+        <RiskEditModal
+          position={editingRiskPos}
+          onClose={() => setEditingRiskPos(null)}
+        />
+      )}
 
       {/* ── ZONE 4: BOTTOM STATUS BAR (h-7) ─────────────────────────── */}
       <footer className="h-7 border-t border-[#222226] bg-[#0B0B0C] px-3 flex items-center justify-between text-[11px] text-[#71717A] font-sans shrink-0">

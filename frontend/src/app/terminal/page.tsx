@@ -252,6 +252,10 @@ function OrderTicket() {
   const [selectedSide, setSelectedSide] = React.useState<"buy" | "sell">("buy");
   const [lots, setLots] = React.useState<string>("0.10");
   const [limitPrice, setLimitPrice] = React.useState<string>("");
+  const [enableSL, setEnableSL] = React.useState<boolean>(false);
+  const [stopLoss, setStopLoss] = React.useState<string>("");
+  const [enableTP, setEnableTP] = React.useState<boolean>(false);
+  const [takeProfit, setTakeProfit] = React.useState<string>("");
   const [submitting, setSubmitting] = React.useState<boolean>(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successNotice, setSuccessNotice] = React.useState<string | null>(null);
@@ -275,6 +279,35 @@ function OrderTicket() {
     : currentPrice;
   const estimatedMargin = (numericLots * effectivePrice) / account.leverage;
 
+  const mult = getMultiplier(activeSymbol);
+  const slNum = enableSL && stopLoss.trim() !== "" ? parseFloat(stopLoss) : undefined;
+  const tpNum = enableTP && takeProfit.trim() !== "" ? parseFloat(takeProfit) : undefined;
+
+  // Real-time boundary validation
+  let slInvalid = false;
+  let slEstLoss: number | null = null;
+  if (slNum !== undefined && !isNaN(slNum)) {
+    if (selectedSide === "buy") {
+      if (slNum >= effectivePrice) slInvalid = true;
+      else slEstLoss = (slNum - effectivePrice) * numericLots * mult;
+    } else {
+      if (slNum <= effectivePrice) slInvalid = true;
+      else slEstLoss = (effectivePrice - slNum) * numericLots * mult;
+    }
+  }
+
+  let tpInvalid = false;
+  let tpEstProfit: number | null = null;
+  if (tpNum !== undefined && !isNaN(tpNum)) {
+    if (selectedSide === "buy") {
+      if (tpNum <= effectivePrice) tpInvalid = true;
+      else tpEstProfit = (tpNum - effectivePrice) * numericLots * mult;
+    } else {
+      if (tpNum >= effectivePrice) tpInvalid = true;
+      else tpEstProfit = (effectivePrice - tpNum) * numericLots * mult;
+    }
+  }
+
   const handleExecute = async () => {
     setErrorMsg(null);
     setSuccessNotice(null);
@@ -288,6 +321,36 @@ function OrderTicket() {
       return;
     }
 
+    if (enableSL && slNum !== undefined) {
+      if (isNaN(slNum) || slNum <= 0) {
+        setErrorMsg("Please enter a valid Stop Loss price.");
+        return;
+      }
+      if (slInvalid) {
+        setErrorMsg(
+          selectedSide === "buy"
+            ? `Stop Loss for BUY ($${slNum.toFixed(2)}) must be strictly below execution price ($${effectivePrice.toFixed(2)}).`
+            : `Stop Loss for SELL ($${slNum.toFixed(2)}) must be strictly above execution price ($${effectivePrice.toFixed(2)}).`
+        );
+        return;
+      }
+    }
+
+    if (enableTP && tpNum !== undefined) {
+      if (isNaN(tpNum) || tpNum <= 0) {
+        setErrorMsg("Please enter a valid Take Profit price.");
+        return;
+      }
+      if (tpInvalid) {
+        setErrorMsg(
+          selectedSide === "buy"
+            ? `Take Profit for BUY ($${tpNum.toFixed(2)}) must be strictly above execution price ($${effectivePrice.toFixed(2)}).`
+            : `Take Profit for SELL ($${tpNum.toFixed(2)}) must be strictly below execution price ($${effectivePrice.toFixed(2)}).`
+        );
+        return;
+      }
+    }
+
     const requestedPriceNum = orderType === "limit" ? parseFloat(limitPrice) : undefined;
 
     const optimisticResult = placeOptimisticOrder({
@@ -296,6 +359,8 @@ function OrderTicket() {
       orderType,
       lots: numericLots,
       requestedPrice: requestedPriceNum,
+      stopLoss: enableSL && slNum !== undefined && !isNaN(slNum) ? slNum : undefined,
+      takeProfit: enableTP && tpNum !== undefined && !isNaN(tpNum) ? tpNum : undefined,
     });
 
     if (!optimisticResult.success) {
@@ -330,6 +395,8 @@ function OrderTicket() {
           order_type: orderType,
           lots: numericLots,
           requested_price: requestedPriceNum,
+          stop_loss: enableSL && slNum !== undefined && !isNaN(slNum) ? slNum : null,
+          take_profit: enableTP && tpNum !== undefined && !isNaN(tpNum) ? tpNum : null,
           client_order_id: clientOrderId,
         }),
       });
@@ -534,6 +601,105 @@ function OrderTicket() {
         </div>
       )}
 
+      {/* Stop Loss & Take Profit (Bracket Risk Controls) */}
+      <div className="p-2.5 rounded-none bg-[#0B0B0C] border border-[#222226] flex flex-col gap-2.5 text-xs">
+        {/* SL Row */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={enableSL}
+                onChange={(e) => {
+                  setEnableSL(e.target.checked);
+                  if (e.target.checked && !stopLoss) {
+                    const defSL = selectedSide === "buy" ? effectivePrice * 0.99 : effectivePrice * 1.01;
+                    setStopLoss(defSL.toFixed(2));
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-[#F6465D] bg-[#121214] border-[#222226] rounded-none cursor-pointer"
+              />
+              <span className="font-sans font-semibold text-[#F6465D] text-[11px] uppercase tracking-wider">
+                Stop Loss
+              </span>
+            </label>
+            {enableSL && slEstLoss !== null && (
+              <span className="font-mono tabular-nums text-[11px] text-[#F6465D] font-medium">
+                Est: -${Math.abs(slEstLoss).toFixed(2)}
+              </span>
+            )}
+          </div>
+          {enableSL && (
+            <div className="flex flex-col gap-0.5">
+              <input
+                type="number"
+                step="0.10"
+                value={stopLoss}
+                onChange={(e) => setStopLoss(e.target.value)}
+                placeholder={selectedSide === "buy" ? `< ${effectivePrice.toFixed(2)}` : `> ${effectivePrice.toFixed(2)}`}
+                className={`h-7.5 w-full bg-[#121214] border ${
+                  slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#F6465D]"
+                } rounded-none px-2.5 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+              />
+              {slInvalid && (
+                <span className="text-[10px] text-[#F6465D] font-sans">
+                  {selectedSide === "buy" ? "Must be below entry price" : "Must be above entry price"}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="h-px bg-[#222226]" />
+
+        {/* TP Row */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={enableTP}
+                onChange={(e) => {
+                  setEnableTP(e.target.checked);
+                  if (e.target.checked && !takeProfit) {
+                    const defTP = selectedSide === "buy" ? effectivePrice * 1.02 : effectivePrice * 0.98;
+                    setTakeProfit(defTP.toFixed(2));
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-[#0ECB81] bg-[#121214] border-[#222226] rounded-none cursor-pointer"
+              />
+              <span className="font-sans font-semibold text-[#0ECB81] text-[11px] uppercase tracking-wider">
+                Take Profit
+              </span>
+            </label>
+            {enableTP && tpEstProfit !== null && (
+              <span className="font-mono tabular-nums text-[11px] text-[#0ECB81] font-medium">
+                Est: +${tpEstProfit.toFixed(2)}
+              </span>
+            )}
+          </div>
+          {enableTP && (
+            <div className="flex flex-col gap-0.5">
+              <input
+                type="number"
+                step="0.10"
+                value={takeProfit}
+                onChange={(e) => setTakeProfit(e.target.value)}
+                placeholder={selectedSide === "buy" ? `> ${effectivePrice.toFixed(2)}` : `< ${effectivePrice.toFixed(2)}`}
+                className={`h-7.5 w-full bg-[#121214] border ${
+                  tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#0ECB81]"
+                } rounded-none px-2.5 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+              />
+              {tpInvalid && (
+                <span className="text-[10px] text-[#F6465D] font-sans">
+                  {selectedSide === "buy" ? "Must be above entry price" : "Must be below entry price"}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Margin Preview */}
       <div className="p-2.5 rounded-none bg-[#0B0B0C] border border-[#222226] flex items-center justify-between text-xs">
         <span className="text-[#71717A] font-sans font-medium">Estimated Margin:</span>
@@ -585,6 +751,240 @@ function OrderTicket() {
   );
 }
 
+function RiskEditModal({
+  position,
+  onClose,
+}: {
+  position: PositionItem;
+  onClose: () => void;
+}) {
+  const { getToken } = useAuth();
+  const updatePositionRiskLocally = useMarketStore((s) => s.updatePositionRiskLocally);
+  const [stopLoss, setStopLoss] = React.useState<string>(
+    position.stopLoss !== undefined && position.stopLoss !== null ? String(position.stopLoss) : ""
+  );
+  const [takeProfit, setTakeProfit] = React.useState<string>(
+    position.takeProfit !== undefined && position.takeProfit !== null ? String(position.takeProfit) : ""
+  );
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const slNum = stopLoss.trim() !== "" ? parseFloat(stopLoss) : null;
+  const tpNum = takeProfit.trim() !== "" ? parseFloat(takeProfit) : null;
+  const mult = getMultiplier(position.symbol);
+
+  // Validation against entry price
+  let slInvalid = false;
+  let tpInvalid = false;
+  if (slNum !== null && !isNaN(slNum)) {
+    if (position.side === "buy" && slNum >= position.entryPrice) slInvalid = true;
+    if (position.side === "sell" && slNum <= position.entryPrice) slInvalid = true;
+  }
+  if (tpNum !== null && !isNaN(tpNum)) {
+    if (position.side === "buy" && tpNum <= position.entryPrice) tpInvalid = true;
+    if (position.side === "sell" && tpNum >= position.entryPrice) tpInvalid = true;
+  }
+
+  const handleSave = async () => {
+    setError(null);
+    if (slInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Stop Loss must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
+          : `Stop Loss must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
+      );
+      return;
+    }
+    if (tpInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Take Profit must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
+          : `Take Profit must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const token = await getToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/positions/${position.id}/risk`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          stop_loss: slNum !== null && !isNaN(slNum) ? slNum : null,
+          take_profit: tpNum !== null && !isNaN(tpNum) ? tpNum : null,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData.detail || `Failed to update risk (${res.status})`);
+      } else {
+        const updated = await res.json();
+        updatePositionRiskLocally(position.id, {
+          stopLoss: updated.stop_loss !== null && updated.stop_loss !== undefined ? updated.stop_loss : undefined,
+          takeProfit: updated.take_profit !== null && updated.take_profit !== undefined ? updated.take_profit : undefined,
+        });
+        onClose();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error updating position risk");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md bg-[#121214] border border-[#222226] shadow-2xl p-5 flex flex-col gap-4">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between pb-3 border-b border-[#222226]">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[#FCD535]" />
+            <h3 className="font-serif font-bold text-sm text-[#FFFFFF] tracking-tight">
+              Modify Position Risk #{position.orderId || position.id}
+            </h3>
+          </div>
+          <button onClick={onClose} className="text-[#71717A] hover:text-[#FFFFFF] cursor-pointer text-sm">
+            ✕
+          </button>
+        </div>
+
+        {/* Position Context */}
+        <div className="grid grid-cols-3 gap-2 p-2.5 bg-[#0B0B0C] border border-[#222226] text-xs">
+          <div>
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Instrument</span>
+            <div className="font-semibold text-[#FFFFFF] font-sans">
+              {position.symbol} · <span className={position.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"}>{position.side.toUpperCase()}</span>
+            </div>
+          </div>
+          <div>
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Volume</span>
+            <div className="font-mono text-[#F4F4F5] tabular-nums">{position.lots.toFixed(2)} Lots</div>
+          </div>
+          <div className="text-right">
+            <span className="text-[10px] text-[#71717A] uppercase font-sans">Entry Price</span>
+            <div className="font-mono text-[#FCD535] tabular-nums font-semibold">${position.entryPrice.toFixed(2)}</div>
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-2 bg-[#F6465D]/10 border border-[#F6465D]/30 text-[#F6465D] text-xs flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-sans leading-tight">{error}</span>
+          </div>
+        )}
+
+        {/* Stop Loss Field */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-sans font-semibold text-[#F6465D]">Stop Loss (SL)</span>
+            {stopLoss && (
+              <button
+                type="button"
+                onClick={() => setStopLoss("")}
+                className="text-[10px] text-[#71717A] hover:text-[#F6465D] cursor-pointer"
+              >
+                Clear SL
+              </button>
+            )}
+          </div>
+          <input
+            type="number"
+            step="0.10"
+            value={stopLoss}
+            onChange={(e) => setStopLoss(e.target.value)}
+            placeholder={position.side === "buy" ? `< ${position.entryPrice.toFixed(2)}` : `> ${position.entryPrice.toFixed(2)}`}
+            className={`h-8 w-full bg-[#0B0B0C] border ${
+              slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#F6465D]"
+            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[10px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Must be below entry price" : "Must be above entry price"}</span>
+            {slNum !== null && !isNaN(slNum) && (
+              <span className={slInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
+                {slInvalid
+                  ? "Invalid trigger"
+                  : `Est: -$${Math.abs(
+                      (position.side === "buy"
+                        ? slNum - position.entryPrice
+                        : position.entryPrice - slNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Take Profit Field */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-sans font-semibold text-[#0ECB81]">Take Profit (TP)</span>
+            {takeProfit && (
+              <button
+                type="button"
+                onClick={() => setTakeProfit("")}
+                className="text-[10px] text-[#71717A] hover:text-[#0ECB81] cursor-pointer"
+              >
+                Clear TP
+              </button>
+            )}
+          </div>
+          <input
+            type="number"
+            step="0.10"
+            value={takeProfit}
+            onChange={(e) => setTakeProfit(e.target.value)}
+            placeholder={position.side === "buy" ? `> ${position.entryPrice.toFixed(2)}` : `< ${position.entryPrice.toFixed(2)}`}
+            className={`h-8 w-full bg-[#0B0B0C] border ${
+              tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#0ECB81]"
+            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[10px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Must be above entry price" : "Must be below entry price"}</span>
+            {tpNum !== null && !isNaN(tpNum) && (
+              <span className={tpInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
+                {tpInvalid
+                  ? "Invalid trigger"
+                  : `Est: +$${Math.abs(
+                      (position.side === "buy"
+                        ? tpNum - position.entryPrice
+                        : position.entryPrice - tpNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Modal Actions */}
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#222226]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs font-sans text-[#A1A1AA] hover:text-[#FFFFFF] bg-[#1C1C1F] border border-[#222226] rounded-none cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving || slInvalid || tpInvalid}
+            onClick={handleSave}
+            className="px-4 py-1.5 text-xs font-sans font-bold uppercase tracking-wider text-black bg-[#FCD535] hover:bg-[#E5C02B] disabled:opacity-50 rounded-none cursor-pointer"
+          >
+            {saving ? "Updating..." : "Save Risk Parameters"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TerminalBottomDock() {
   const { getToken } = useAuth();
   const ticks = useMarketStore((s) => s.ticks);
@@ -597,6 +997,7 @@ function TerminalBottomDock() {
   const [activeTab, setActiveTab] = React.useState<"positions" | "history" | "orders">("positions");
   const [closingId, setClosingId] = React.useState<number | null>(null);
   const [statusMsg, setStatusMsg] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [editingRiskPos, setEditingRiskPos] = React.useState<PositionItem | null>(null);
 
   // Compute live unrealized PnL per position
   const livePositions = React.useMemo(() => {
@@ -798,6 +1199,8 @@ function TerminalBottomDock() {
                   <th className="py-2 px-3 font-medium">Lots</th>
                   <th className="py-2 px-3 font-medium text-right">Entry</th>
                   <th className="py-2 px-3 font-medium text-right">Market Price</th>
+                  <th className="py-2 px-3 font-medium text-right">SL</th>
+                  <th className="py-2 px-3 font-medium text-right">TP</th>
                   <th className="py-2 px-3 font-medium text-right">Margin</th>
                   <th className="py-2 px-3 font-medium text-right">Unrealized PnL</th>
                   <th className="py-2 px-3 font-medium text-right">Return %</th>
@@ -833,6 +1236,28 @@ function TerminalBottomDock() {
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-semibold">
                       ${pos.liveExit.toLocaleString("en-US", { minimumFractionDigits: 2 })}
                     </td>
+                    <td className="py-2 px-3 font-mono tabular-nums text-right text-xs">
+                      <button
+                        onClick={() => setEditingRiskPos(pos)}
+                        className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
+                        title="Modify Stop Loss & Take Profit"
+                      >
+                        <span className={pos.stopLoss ? "text-[#F6465D] font-medium" : "text-[#52525B]"}>
+                          {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        </span>
+                      </button>
+                    </td>
+                    <td className="py-2 px-3 font-mono tabular-nums text-right text-xs">
+                      <button
+                        onClick={() => setEditingRiskPos(pos)}
+                        className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
+                        title="Modify Stop Loss & Take Profit"
+                      >
+                        <span className={pos.takeProfit ? "text-[#0ECB81] font-medium" : "text-[#52525B]"}>
+                          {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        </span>
+                      </button>
+                    </td>
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[#71717A]">
                       ${pos.marginUsed.toFixed(2)}
                     </td>
@@ -853,13 +1278,22 @@ function TerminalBottomDock() {
                       {pos.pnlPct.toFixed(2)}%
                     </td>
                     <td className="py-2 px-3 text-center">
-                      <button
-                        onClick={() => handleClose(pos.id)}
-                        disabled={closingId === pos.id}
-                        className="px-2 py-0.5 text-xs font-sans font-medium rounded-none bg-[#F6465D]/15 hover:bg-[#F6465D] text-[#F6465D] hover:text-white border border-[#F6465D]/30 transition-colors disabled:opacity-50 cursor-pointer"
-                      >
-                        {closingId === pos.id ? "CLOSING..." : "CLOSE"}
-                      </button>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          onClick={() => setEditingRiskPos(pos)}
+                          className="px-1.5 py-0.5 text-xs font-sans font-medium rounded-none bg-[#1C1C1F] hover:bg-[#222226] text-[#A1A1AA] hover:text-[#FFFFFF] border border-[#222226] transition-colors cursor-pointer"
+                          title="Modify Stop Loss & Take Profit"
+                        >
+                          TP/SL
+                        </button>
+                        <button
+                          onClick={() => handleClose(pos.id)}
+                          disabled={closingId === pos.id}
+                          className="px-2 py-0.5 text-xs font-sans font-medium rounded-none bg-[#F6465D]/15 hover:bg-[#F6465D] text-[#F6465D] hover:text-white border border-[#F6465D]/30 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {closingId === pos.id ? "CLOSING..." : "CLOSE"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -886,7 +1320,10 @@ function TerminalBottomDock() {
                   <th className="py-2 px-3 font-medium">Lots</th>
                   <th className="py-2 px-3 font-medium text-right">Entry</th>
                   <th className="py-2 px-3 font-medium text-right">Exit Price</th>
+                  <th className="py-2 px-3 font-medium text-right">SL</th>
+                  <th className="py-2 px-3 font-medium text-right">TP</th>
                   <th className="py-2 px-3 font-medium text-right">Realized PnL</th>
+                  <th className="py-2 px-3 font-medium text-center">Trigger</th>
                   <th className="py-2 px-3 font-medium text-right">Closed At</th>
                 </tr>
               </thead>
@@ -918,6 +1355,12 @@ function TerminalBottomDock() {
                       <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-semibold">
                         ${(pos.closePrice || pos.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
                       </td>
+                      <td className="py-2 px-3 font-mono tabular-nums text-right text-xs text-[#71717A]">
+                        {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                      </td>
+                      <td className="py-2 px-3 font-mono tabular-nums text-right text-xs text-[#71717A]">
+                        {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                      </td>
                       <td
                         className={`py-2 px-3 font-mono tabular-nums text-right font-bold ${
                           pnl >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
@@ -925,6 +1368,21 @@ function TerminalBottomDock() {
                       >
                         {pnl >= 0 ? "+" : ""}
                         ${pnl.toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-center">
+                        {pos.closedReason === "sl" || pos.closedReason === "sl_hit" ? (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30">
+                            SL Hit
+                          </span>
+                        ) : pos.closedReason === "tp" || pos.closedReason === "tp_hit" ? (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30">
+                            TP Hit
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
+                            Manual
+                          </span>
+                        )}
                       </td>
                       <td className="py-2 px-3 text-right font-mono text-[11px] text-[#71717A]">
                         {pos.closedAt ? new Date(pos.closedAt).toLocaleTimeString() : "Recent"}
@@ -954,6 +1412,7 @@ function TerminalBottomDock() {
                   <th className="py-2 px-3 font-medium">Type</th>
                   <th className="py-2 px-3 font-medium">Volume</th>
                   <th className="py-2 px-3 font-medium text-right">Fill Price</th>
+                  <th className="py-2 px-3 font-medium text-right">SL / TP</th>
                   <th className="py-2 px-3 font-medium text-right">Margin</th>
                   <th className="py-2 px-3 font-medium text-right">Status</th>
                 </tr>
@@ -984,6 +1443,17 @@ function TerminalBottomDock() {
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-medium">
                       {o.fillPrice ? `$${o.fillPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "At Market"}
                     </td>
+                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[11px] text-[#71717A]">
+                      {o.stopLoss || o.takeProfit ? (
+                        <span>
+                          {o.stopLoss ? `SL: $${o.stopLoss.toFixed(2)}` : ""}
+                          {o.stopLoss && o.takeProfit ? " · " : ""}
+                          {o.takeProfit ? `TP: $${o.takeProfit.toFixed(2)}` : ""}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[#71717A]">
                       ${o.marginUsed.toFixed(2)}
                     </td>
@@ -1013,6 +1483,14 @@ function TerminalBottomDock() {
             </table>
           )}
         </div>
+      )}
+
+      {/* Inline Risk Management Modal */}
+      {editingRiskPos && (
+        <RiskEditModal
+          position={editingRiskPos}
+          onClose={() => setEditingRiskPos(null)}
+        />
       )}
     </div>
   );

@@ -11,9 +11,9 @@ const config: Config = {
     extend: {
       colors: {
         workspace: {
-          canvas: "#0B0B0C",
-          panel: "#121214",
-          hover: "#1C1C1F",
+          canvas: "#09090B",
+          panel: "#111113",
+          hover: "#18181B",
           divider: "#222226",
         },
         accent: {
@@ -35,6 +35,7 @@ const config: Config = {
       fontFamily: {
         sans: [
           "var(--font-sans)",
+          "Plus Jakarta Sans",
           "-apple-system",
           "BlinkMacSystemFont",
           "system-ui",
@@ -49,7 +50,7 @@ const config: Config = {
         ],
         mono: [
           "var(--font-mono)",
-          "IBM Plex Mono",
+          "JetBrains Mono",
           "monospace",
         ],
       },

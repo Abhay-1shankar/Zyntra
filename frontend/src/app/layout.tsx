@@ -1,13 +1,21 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Sans, Newsreader, IBM_Plex_Mono } from "next/font/google";
+import { Plus_Jakarta_Sans, JetBrains_Mono, Newsreader } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
+import { cn } from "@/lib/utils";
 
-const ibmPlexSans = IBM_Plex_Sans({
-  variable: "--font-sans",
+const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-mono",
   display: "swap",
 });
 
@@ -19,16 +27,10 @@ const newsreader = Newsreader({
   display: "swap",
 });
 
-const ibmPlexMono = IBM_Plex_Mono({
-  variable: "--font-mono",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  display: "swap",
-});
-
 export const metadata: Metadata = {
   title: "Zyntra Terminal | Institutional Multi-Asset Trading Platform",
-  description: "High-performance paper trading terminal powered by real-time Binance proxy market data.",
+  description:
+    "High-performance multi-asset paper trading engine powered by real-time L2 market streaming.",
 };
 
 export default function RootLayout({
@@ -40,10 +42,16 @@ export default function RootLayout({
     <ClerkProvider>
       <html
         lang="en"
-        className={`${ibmPlexSans.variable} ${newsreader.variable} ${ibmPlexMono.variable} dark`}
+        className={cn(
+          "dark",
+          plusJakartaSans.variable,
+          jetbrainsMono.variable,
+          newsreader.variable,
+          "font-sans"
+        )}
         suppressHydrationWarning
       >
-        <body className="min-h-screen bg-[#0B0B0C] text-[#F4F4F5] antialiased flex flex-col font-sans selection:bg-[#FCD535]/25 selection:text-white">
+        <body className="min-h-screen bg-[#09090B] text-[#F4F4F5] antialiased flex flex-col font-sans selection:bg-[#FCD535]/25 selection:text-white">
           <ThemeProvider
             attribute="class"
             defaultTheme="dark"
