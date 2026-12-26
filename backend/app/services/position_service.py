@@ -98,7 +98,7 @@ async def get_closed_positions(
         select(Position)
         .where(Position.clerk_user_id == clerk_user_id)
         .where(Position.is_open == False)  # noqa: E712
-        .order_by(Position.closed_at.desc() if Position.closed_at is not None else Position.opened_at.desc())
+        .order_by(Position.closed_at.desc(), Position.opened_at.desc())
         .limit(limit)
     )
     res = await session.execute(stmt)

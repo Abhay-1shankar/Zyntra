@@ -18,7 +18,7 @@ class TradingAccount(SQLModel, table=True):
 
     account_type: str = Field(default="Raw Spread", max_length=32)
     currency: str = Field(default="USD", max_length=8)
-    leverage: int = Field(default=100)   # e.g. 100 = 1:100
+    leverage: int = Field(default=500)   # e.g. 500 = 1:500
 
     # All monetary values stored as NUMERIC(18,8) to avoid floating point drift
     balance: Decimal = Field(

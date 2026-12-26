@@ -112,8 +112,8 @@ async def verify_clerk_jwt_string(token: str) -> dict[str, Any]:
             key=public_key,
             algorithms=["RS256"],
             options={"require": ["sub", "iat", "exp"]},
-            # Clerk may use its own domain as issuer; we verify it matches config
-            issuer=settings.CLERK_ISSUER if settings.CLERK_ISSUER != "https://clerk.example.com" else None,
+            # Clerk may use its own domain as issuer; we strictly verify it matches config
+            issuer=settings.CLERK_ISSUER,
             leeway=30,   # 30-second clock skew tolerance for distributed deployments
         )
     except jwt.ExpiredSignatureError:

@@ -21,7 +21,6 @@ from app.engine.connection_mgr import connection_manager
 from app.models.account import TradingAccount
 from app.models.order import Order, OrderSide, OrderStatus, OrderType
 from app.models.position import Position
-from app.services.order_service import _resolve_market_price, get_contract_multiplier
 
 logger = logging.getLogger("zyntra.risk_service")
 
@@ -46,9 +45,12 @@ async def evaluate_pending_limit_orders(symbol: str, bid: Decimal, ask: Decimal)
     - SELL LIMIT triggers when Bid >= requested_price (fills at Bid).
     Returns list of newly filled order IDs and notifies owners over WebSocket.
     """
+    from app.services.order_service import get_contract_multiplier
+
     clean_sym = symbol.upper()
     mult = get_contract_multiplier(clean_sym)
     filled_order_ids: List[int] = []
+    has_db_mutations = False
     ws_events: List[tuple[str, Dict[str, Any]]] = []
 
     async with async_session_factory() as session:
@@ -90,6 +92,22 @@ async def evaluate_pending_limit_orders(symbol: str, bid: Decimal, ask: Decimal)
                 margin_delta = actual_margin - reserved_margin
 
                 if account:
+                    free_margin_available = account.balance - account.used_margin
+                    if margin_delta > Decimal("0.00") and free_margin_available < margin_delta:
+                        account.used_margin = max(Decimal("0.00"), account.used_margin - reserved_margin)
+                        account.updated_at = now
+                        session.add(account)
+
+                        order.status = OrderStatus.REJECTED
+                        order.closed_at = now
+                        session.add(order)
+                        has_db_mutations = True
+                        logger.warning(
+                            f"⚠️ LIMIT ORDER #{order.id} REJECTED on fill trigger: insufficient free margin "
+                            f"for delta ${margin_delta:,.2f} (Available: ${free_margin_available:,.2f})"
+                        )
+                        continue
+
                     account.used_margin = max(Decimal("0.00"), account.used_margin + margin_delta)
                     account.updated_at = now
                     session.add(account)
@@ -121,6 +139,7 @@ async def evaluate_pending_limit_orders(symbol: str, bid: Decimal, ask: Decimal)
                 await session.flush()
 
                 filled_order_ids.append(order.id)  # type: ignore
+                has_db_mutations = True
 
                 free_margin = float(account.balance - account.used_margin) if account else 0.0
                 ws_events.append((
@@ -174,7 +193,7 @@ async def evaluate_pending_limit_orders(symbol: str, bid: Decimal, ask: Decimal)
                     f"@ ${fill_price:,.2f} (Req: ${order.requested_price:,.2f})"
                 )
 
-            if filled_order_ids:
+            if has_db_mutations:
                 await session.commit()
                 for user_id, event in ws_events:
                     await connection_manager.send_user_message(user_id, event)
@@ -188,6 +207,8 @@ async def evaluate_pending_limit_orders(symbol: str, bid: Decimal, ask: Decimal)
 
 def _compute_position_pnl(pos: Position, exit_price: Decimal) -> Decimal:
     """Computes realized or unrealized PnL for a position at `exit_price`."""
+    from app.services.order_service import get_contract_multiplier
+
     mult = get_contract_multiplier(pos.symbol)
     if pos.side == OrderSide.BUY:
         return (exit_price - pos.entry_price) * pos.lots * mult
@@ -336,6 +357,8 @@ async def evaluate_margin_stop_outs(symbol: str) -> List[int]:
     largest losing positions sequentially until Margin Level recovers > 50%
     or all open positions are closed.
     """
+    from app.services.order_service import _resolve_market_price
+
     clean_sym = symbol.upper()
     liquidated_ids: List[int] = []
     ws_events: List[tuple[str, Dict[str, Any]]] = []

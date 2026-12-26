@@ -79,7 +79,83 @@ function getMultiplier(symbol: string): number {
   return CONTRACT_MULTIPLIERS[symbol.toUpperCase()] || 1.0;
 }
 
-export function normalizeOrder(raw: any): OrderItem {
+export interface RawOrderPayload {
+  id: number | string;
+  client_order_id?: string | null;
+  symbol?: string;
+  side?: string;
+  order_type?: string;
+  orderType?: string;
+  lots?: number | string;
+  requested_price?: number | string | null;
+  requestedPrice?: number | string | null;
+  fill_price?: number | string | null;
+  fillPrice?: number | string | null;
+  stop_loss?: number | string | null;
+  stopLoss?: number | string | null;
+  take_profit?: number | string | null;
+  takeProfit?: number | string | null;
+  status?: string;
+  margin_used?: number | string;
+  marginUsed?: number | string;
+  created_at?: string;
+  createdAt?: number | string;
+}
+
+export interface RawPositionPayload {
+  id: number;
+  account_id?: number;
+  accountId?: number;
+  clerk_user_id?: string;
+  clerkUserId?: string;
+  order_id?: number;
+  orderId?: number;
+  symbol?: string;
+  side?: string;
+  lots?: number | string;
+  entry_price?: number | string;
+  entryPrice?: number | string;
+  current_price?: number | string;
+  currentPrice?: number | string;
+  stop_loss?: number | string | null;
+  stopLoss?: number | string | null;
+  take_profit?: number | string | null;
+  takeProfit?: number | string | null;
+  margin_used?: number | string;
+  marginUsed?: number | string;
+  unrealized_pnl?: number | string;
+  unrealizedPnl?: number | string;
+  realized_pnl?: number | string | null;
+  realizedPnl?: number | string | null;
+  close_price?: number | string | null;
+  closePrice?: number | string | null;
+  closed_reason?: string | null;
+  closedReason?: string | null;
+  is_open?: boolean;
+  isOpen?: boolean;
+  opened_at?: string;
+  openedAt?: string;
+  closed_at?: string | null;
+  closedAt?: string | null;
+}
+
+export interface RawAccountSyncPayload extends Partial<AccountState> {
+  used_margin?: number | string;
+  free_margin?: number | string;
+}
+
+export interface LimitOrderFilledEventPayload {
+  order: RawOrderPayload;
+  position: RawPositionPayload;
+  account: {
+    balance: number;
+    equity: number;
+    used_margin: number;
+    free_margin: number;
+  };
+}
+
+export function normalizeOrder(raw: RawOrderPayload): OrderItem {
   return {
     id: raw.client_order_id || String(raw.id),
     serverId: typeof raw.id === "number" ? raw.id : undefined,
@@ -139,7 +215,7 @@ export interface PositionItem {
   closedAt?: string;
 }
 
-export function normalizePosition(raw: any): PositionItem {
+export function normalizePosition(raw: RawPositionPayload): PositionItem {
   return {
     id: raw.id,
     accountId: raw.account_id ?? raw.accountId ?? 1,
@@ -245,17 +321,13 @@ interface MarketState {
     orderId: number,
     accountData: { balance: number; equity: number; used_margin: number; free_margin: number }
   ) => void;
-  handleLimitOrderFilledEvent: (payload: {
-    order: any;
-    position: any;
-    account: { balance: number; equity: number; used_margin: number; free_margin: number };
-  }) => void;
-  syncAccount: (data: Partial<AccountState>) => void;
-  setOrdersHistory: (orders: any[]) => void;
+  handleLimitOrderFilledEvent: (payload: LimitOrderFilledEventPayload) => void;
+  syncAccount: (data: RawAccountSyncPayload) => void;
+  setOrdersHistory: (orders: RawOrderPayload[]) => void;
 
   // Position Lifecycle Actions
-  setOpenPositions: (positions: PositionItem[]) => void;
-  setClosedPositions: (positions: PositionItem[]) => void;
+  setOpenPositions: (positions: RawPositionPayload[]) => void;
+  setClosedPositions: (positions: RawPositionPayload[]) => void;
   updatePositionRiskLocally: (positionId: number, risk: { stopLoss?: number; takeProfit?: number }) => void;
   closePositionLocally: (
     positionId: number,
@@ -321,7 +393,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       },
     })),
 
-  upsertCandle: (symbol, candle, isClosed) =>
+  upsertCandle: (symbol, candle) =>
     set((state) => {
       const existing = state.candles[symbol] || [];
       const len = existing.length;
@@ -513,7 +585,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     });
   },
 
-  syncAccount: (data: any) =>
+  syncAccount: (data: RawAccountSyncPayload) =>
     set((state) => ({
       account: {
         balance: data.balance !== undefined ? Number(data.balance) : state.account.balance,
@@ -594,17 +666,17 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     });
   },
 
-  setOrdersHistory: (orders: any[]) =>
+  setOrdersHistory: (orders: RawOrderPayload[]) =>
     set(() => ({
       orders: Array.isArray(orders) ? orders.map(normalizeOrder) : [],
     })),
 
-  setOpenPositions: (positions: any[]) =>
+  setOpenPositions: (positions: RawPositionPayload[]) =>
     set(() => ({
       openPositions: Array.isArray(positions) ? positions.map(normalizePosition) : [],
     })),
 
-  setClosedPositions: (positions: any[]) =>
+  setClosedPositions: (positions: RawPositionPayload[]) =>
     set(() => ({
       closedPositions: Array.isArray(positions) ? positions.map(normalizePosition) : [],
     })),

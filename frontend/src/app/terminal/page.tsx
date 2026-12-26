@@ -6,7 +6,7 @@
  * Inspired by Exness Web Terminal and TradingView:
  * - High-density workspace with crisp 1px borders (#222226) and flat charcoal surfaces (#121214).
  * - Multi-Tab Bottom Dock: Live Open Positions (with floating PnL & Close action), Trade History, Orders.
- * - Strict typography discipline: Newsreader serif for titles, IBM Plex Sans for UI, IBM Plex Mono for numbers.
+ * - Strict typography discipline: Newsreader serif for titles, Geist Sans for UI, Geist Mono for numbers.
  * - Live PnL formulas:
  *     Long:  (Current Bid - Entry Price) * Lots * Multiplier
  *     Short: (Entry Price - Current Ask) * Lots * Multiplier
@@ -18,6 +18,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { useUser, UserButton, useAuth } from "@clerk/nextjs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useMarketStream } from "@/hooks/use-market-stream";
+import { useBackendHealth } from "@/hooks/use-backend-health";
 import { useMarketStore, PositionItem } from "@/store/market-store";
 import { API_BASE_URL } from "@/lib/api";
 import {
@@ -27,7 +28,6 @@ import {
   Layers,
   ShieldCheck,
   TrendingUp,
-  Clock,
   CheckCircle2,
   XCircle,
   AlertCircle,
@@ -58,9 +58,9 @@ const ACTIVE_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "US500"];
 const SYMBOL_LABELS: Record<string, { name: string; subtitle: string; tag: string }> = {
   BTCUSD: { name: "BTC / USD", subtitle: "Bitcoin Spot", tag: "Binance L2" },
   ETHUSD: { name: "ETH / USD", subtitle: "Ethereum Spot", tag: "Binance L2" },
-  XAUUSD: { name: "XAU / USD", subtitle: "Gold Spot", tag: "Binance L2" },
-  EURUSD: { name: "EUR / USD", subtitle: "Euro / US Dollar", tag: "Binance L2" },
-  US500: { name: "US500", subtitle: "S&P 500 Index", tag: "Binance L2" },
+  XAUUSD: { name: "XAU / USD", subtitle: "Gold Spot", tag: "Simulated" },
+  EURUSD: { name: "EUR / USD", subtitle: "Euro / US Dollar", tag: "Simulated" },
+  US500: { name: "US500", subtitle: "S&P 500 Index", tag: "Simulated" },
 };
 
 function SymbolParamWatcher() {
@@ -1622,10 +1622,13 @@ export default function TerminalPage() {
   const { user } = useUser();
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
+  const wsStatus = useMarketStore((s) => s.wsStatus);
+  const wsLatency = useMarketStore((s) => s.wsLatency);
   const syncAccount = useMarketStore((s) => s.syncAccount);
   const setOpenPositions = useMarketStore((s) => s.setOpenPositions);
   const setClosedPositions = useMarketStore((s) => s.setClosedPositions);
   const setOrdersHistory = useMarketStore((s) => s.setOrdersHistory);
+  const health = useBackendHealth();
 
   const [timeframe, setTimeframe] = React.useState<"1m" | "5m" | "15m" | "1h" | "4h" | "1D">("1m");
 
@@ -1848,9 +1851,19 @@ export default function TerminalPage() {
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5 text-xs font-sans text-[#0ECB81] font-medium">
+            <div
+              className={`flex items-center gap-1.5 text-xs font-sans font-medium ${
+                activeSymbol === "BTCUSD" || activeSymbol === "ETHUSD"
+                  ? "text-[#0ECB81]"
+                  : "text-[#FCD535]"
+              }`}
+            >
               <TrendingUp className="w-3.5 h-3.5" />
-              <span>Binance L2 Candlesticks ({timeframe})</span>
+              <span>
+                {activeSymbol === "BTCUSD" || activeSymbol === "ETHUSD"
+                  ? `Binance L2 Candlesticks (${timeframe})`
+                  : `Simulated Candlesticks (${timeframe})`}
+              </span>
             </div>
           </div>
 
@@ -1875,18 +1888,73 @@ export default function TerminalPage() {
       <footer className="h-7 border-t border-[#222226] bg-[#0B0B0C] px-3 flex items-center justify-between text-[11px] text-[#71717A] font-sans shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>FastAPI: 200 OK</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                health.apiStatus === "online"
+                  ? "bg-[#0ECB81]"
+                  : health.apiStatus === "degraded" || health.apiStatus === "checking"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
+              }`}
+            />
+            <span>
+              FastAPI:{" "}
+              {health.apiStatus === "online"
+                ? "Online"
+                : health.apiStatus === "degraded"
+                ? "Degraded"
+                : health.apiStatus === "checking"
+                ? "Checking..."
+                : "Offline"}
+            </span>
           </div>
           <div className="h-3 w-px bg-[#222226]" />
           <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>Binance WS: Active</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                wsStatus === "connected"
+                  ? "bg-[#0ECB81]"
+                  : wsStatus === "connecting"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
+              }`}
+            />
+            <span>
+              Market WS:{" "}
+              {wsStatus === "connected"
+                ? "Live"
+                : wsStatus === "connecting"
+                ? "Connecting..."
+                : "Offline"}
+            </span>
+            {wsStatus === "connected" && wsLatency !== null && (
+              <span className="font-mono tabular-nums text-[#A1A1AA]">
+                ({wsLatency}ms)
+              </span>
+            )}
           </div>
           <div className="h-3 w-px bg-[#222226]" />
-          <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>PostgreSQL: Connected</span>
+          <div className="flex items-center gap-1.5" title={health.dbDetail}>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                health.dbStatus === "connected"
+                  ? "bg-[#0ECB81]"
+                  : health.dbStatus === "mock" || health.dbStatus === "checking"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
+              }`}
+            />
+            <span>
+              {health.dbStatus === "connected"
+                ? "PostgreSQL: Connected"
+                : health.dbStatus === "mock"
+                ? "Database: In-Memory Mock"
+                : health.dbStatus === "checking"
+                ? "Database: Checking..."
+                : health.dbStatus === "degraded"
+                ? "PostgreSQL: Degraded"
+                : "PostgreSQL: Unreachable"}
+            </span>
           </div>
         </div>
 

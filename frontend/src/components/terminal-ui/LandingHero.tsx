@@ -98,7 +98,7 @@ export function LandingHero({
   stats = [
     { value: "< 12ms", label: "Binance L2 Proxy Latency" },
     { value: "5 Markets", label: "Crypto, FX, Metals & Indices" },
-    { value: "$100,000", label: "Instant Simulated Margin" },
+    { value: "$10,000", label: "Instant Demo Balance (1:500)" },
   ],
   scrollText = "Explore Engine Architecture",
   scrollHref = "#features",

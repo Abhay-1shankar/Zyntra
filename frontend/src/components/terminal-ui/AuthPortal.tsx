@@ -413,11 +413,11 @@ export function AuthPortal({
 
           <div className="mt-8 grid max-w-md grid-cols-3 gap-4 border-t border-[#222226] pt-6 font-mono">
             <div>
-              <p className="text-base font-semibold text-white tabular-nums">$100K</p>
-              <p className="text-[11px] text-[#71717A]">Demo Equity</p>
+              <p className="text-base font-semibold text-white tabular-nums">$10K</p>
+              <p className="text-[11px] text-[#71717A]">Demo Balance</p>
             </div>
             <div>
-              <p className="text-base font-semibold text-[#FCD535] tabular-nums">100x</p>
+              <p className="text-base font-semibold text-[#FCD535] tabular-nums">500x</p>
               <p className="text-[11px] text-[#71717A]">Max Leverage</p>
             </div>
             <div>

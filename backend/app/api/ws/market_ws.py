@@ -63,7 +63,7 @@ async def market_data_websocket(websocket: WebSocket) -> None:
         await websocket.send_json({
             "type": "connection_ack",
             "message": "Connected to Zyntra Live Market Proxy",
-            "available_assets": ["BTCUSD", "ETHUSD"],
+            "available_assets": ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "US500"],
             "timestamp": int(time.time() * 1000),
         })
 

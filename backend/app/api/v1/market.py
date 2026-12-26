@@ -27,7 +27,6 @@ SYMBOL_MAP: Dict[str, str] = {
     "ETHUSD": "ETHUSDT",
     "XAUUSD": "PAXGUSDT",
     "EURUSD": "EURUSDT",
-    "US500": "BTCUSDT",
 }
 
 BASE_PRICES: Dict[str, float] = {
@@ -127,7 +126,9 @@ async def get_klines(
     Falls back gracefully to realistic synthetic OHLC candles if Binance is unreachable.
     """
     clean_sym = symbol.upper()
-    binance_symbol = SYMBOL_MAP.get(clean_sym, clean_sym.replace("USD", "USDT"))
+    if clean_sym not in SYMBOL_MAP:
+        return generate_fallback_klines(clean_sym, interval, limit)
+    binance_symbol = SYMBOL_MAP[clean_sym]
     binance_interval = interval.lower()
     if binance_interval == "1d":
         binance_interval = "1d"

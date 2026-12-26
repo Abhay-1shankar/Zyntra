@@ -15,17 +15,14 @@ import Link from "next/link";
 import { UserButton, useAuth } from "@clerk/nextjs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useMarketStream } from "@/hooks/use-market-stream";
+import { useBackendHealth } from "@/hooks/use-backend-health";
 import { useMarketStore, PositionItem } from "@/store/market-store";
 import { API_BASE_URL } from "@/lib/api";
 import {
-  ArrowUpRight,
-  ArrowDownRight,
   CheckCircle2,
   AlertCircle,
   Clock,
   Layers,
-  Wallet,
-  TrendingUp,
   XCircle,
   SlidersHorizontal,
 } from "lucide-react";
@@ -279,8 +276,9 @@ function RiskEditModal({
 export default function PortfolioPage() {
   const { getToken } = useAuth();
 
-  // Initialize live market data stream
+  // Initialize live market data stream & backend health polling
   useMarketStream();
+  const health = useBackendHealth();
 
   const ticks = useMarketStore((s) => s.ticks);
   const wsStatus = useMarketStore((s) => s.wsStatus);
@@ -971,29 +969,73 @@ export default function PortfolioPage() {
       <footer className="h-7 border-t border-[#222226] bg-[#0B0B0C] px-3 flex items-center justify-between text-[11px] text-[#71717A] font-sans shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>FastAPI: 200 OK</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                health.apiStatus === "online"
+                  ? "bg-[#0ECB81]"
+                  : health.apiStatus === "degraded" || health.apiStatus === "checking"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
+              }`}
+            />
+            <span>
+              FastAPI:{" "}
+              {health.apiStatus === "online"
+                ? "Online"
+                : health.apiStatus === "degraded"
+                ? "Degraded"
+                : health.apiStatus === "checking"
+                ? "Checking..."
+                : "Offline"}
+            </span>
           </div>
           <div className="h-3 w-px bg-[#222226]" />
           <div className="flex items-center gap-1.5">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                wsStatus === "connected" ? "bg-[#0ECB81]" : "bg-[#F6465D]"
+                wsStatus === "connected"
+                  ? "bg-[#0ECB81]"
+                  : wsStatus === "connecting"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
               }`}
             />
             <span>
-              Binance L2 Stream: {wsStatus === "connected" ? "Connected" : "Reconnecting"}
+              Market WS:{" "}
+              {wsStatus === "connected"
+                ? "Connected"
+                : wsStatus === "connecting"
+                ? "Connecting..."
+                : "Reconnecting"}
             </span>
-            {wsLatency !== null && (
+            {wsStatus === "connected" && wsLatency !== null && (
               <span className="font-mono tabular-nums text-[#A1A1AA]">
                 ({wsLatency}ms)
               </span>
             )}
           </div>
           <div className="h-3 w-px bg-[#222226]" />
-          <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>PostgreSQL: Connected</span>
+          <div className="flex items-center gap-1.5" title={health.dbDetail}>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                health.dbStatus === "connected"
+                  ? "bg-[#0ECB81]"
+                  : health.dbStatus === "mock" || health.dbStatus === "checking"
+                  ? "bg-[#FCD535]"
+                  : "bg-[#F6465D]"
+              }`}
+            />
+            <span>
+              {health.dbStatus === "connected"
+                ? "PostgreSQL: Connected"
+                : health.dbStatus === "mock"
+                ? "Database: In-Memory Mock"
+                : health.dbStatus === "checking"
+                ? "Database: Checking..."
+                : health.dbStatus === "degraded"
+                ? "PostgreSQL: Degraded"
+                : "PostgreSQL: Unreachable"}
+            </span>
           </div>
         </div>
 

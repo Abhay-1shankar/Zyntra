@@ -53,14 +53,6 @@ const TIMEFRAME_SECONDS: Record<string, number> = {
   "1d": 86400,
 };
 
-const BINANCE_PAIR_MAP: Record<string, string> = {
-  BTCUSD: "BTCUSDT",
-  ETHUSD: "ETHUSDT",
-  XAUUSD: "PAXGUSDT",
-  EURUSD: "EURUSDT",
-  US500: "BTCUSDT",
-};
-
 const BASE_FALLBACK_PRICES: Record<string, number> = {
   BTCUSD: 69420.5,
   ETHUSD: 2510.4,
@@ -330,7 +322,6 @@ export function CandleChart({
 
     async function loadHistoricalKlines() {
       const proxyUrl = `${API_BASE_URL}/api/v1/market/klines?symbol=${cleanSym}&interval=${timeframe}&limit=200`;
-      console.log("Fetching klines from:", proxyUrl);
 
       // Step A: Fetch via FastAPI proxy endpoint (backed by FastAPI's 1.5s upstream timeout)
       try {
@@ -338,13 +329,15 @@ export function CandleChart({
         if (res.ok) {
           const raw = await res.json();
           if (Array.isArray(raw) && raw.length > 0 && !aborted && seriesRef.current) {
-            const serverCandles: CandlestickData<Time>[] = raw.map((k: any) => ({
-              time: Number(k.time) as Time,
-              open: Number(k.open),
-              high: Number(k.high),
-              low: Number(k.low),
-              close: Number(k.close),
-            }));
+            const serverCandles: CandlestickData<Time>[] = raw.map(
+              (k: { time: number; open: number; high: number; low: number; close: number }) => ({
+                time: Number(k.time) as Time,
+                open: Number(k.open),
+                high: Number(k.high),
+                low: Number(k.low),
+                close: Number(k.close),
+              })
+            );
 
             // Chronological sort and time de-duplication
             serverCandles.sort((a, b) => Number(a.time) - Number(b.time));

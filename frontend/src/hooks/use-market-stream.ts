@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useCallback } from "react";
 import { useAuth } from "@clerk/nextjs";
-import { useMarketStore, Tick, OHLCCandle } from "@/store/market-store";
+import { useMarketStore, Tick, OHLCCandle, LimitOrderFilledEventPayload } from "@/store/market-store";
 import { WS_BASE_URL } from "@/lib/api";
 
 const ACTIVE_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "US500"];
@@ -36,7 +36,11 @@ export function useMarketStream() {
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
   const getTokenRef = useRef(getToken);
-  getTokenRef.current = getToken;
+  const connectRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    getTokenRef.current = getToken;
+  }, [getToken]);
 
   const authenticateSocket = useCallback(async (ws: WebSocket) => {
     try {
@@ -99,7 +103,7 @@ export function useMarketStream() {
 
       retryTimerRef.current = setTimeout(() => {
         retryTimerRef.current = null;
-        connect();
+        connectRef.current();
       }, delay);
     }
 
@@ -166,7 +170,9 @@ export function useMarketStream() {
           true
         );
       } else if (msgType === "order_filled") {
-        useMarketStore.getState().handleLimitOrderFilledEvent(data as any);
+        useMarketStore
+          .getState()
+          .handleLimitOrderFilledEvent(data as unknown as LimitOrderFilledEventPayload);
       } else if (msgType === "subscribed") {
         // Ingest initial snapshots immediately
         if (Array.isArray(data.snapshots)) {
@@ -199,6 +205,10 @@ export function useMarketStream() {
       scheduleReconnect();
     };
   }, [cleanup, authenticateSocket, setTick, setHistoricalCandles, upsertCandle, setWsStatus, setWsLatency]);
+
+  useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
 
   useEffect(() => {
     if (isSignedIn && wsRef.current?.readyState === WebSocket.OPEN) {

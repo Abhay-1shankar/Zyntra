@@ -1,11 +1,9 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
-// Routes that are publicly accessible without authentication
+// Public marketing, authentication, and health probe routes
 const isPublicRoute = createRouteMatcher([
   "/",
-  "/terminal(.*)",
-  "/portfolio(.*)",
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/api/health(.*)",
@@ -13,7 +11,7 @@ const isPublicRoute = createRouteMatcher([
 
 export default clerkMiddleware(async (auth, req) => {
   if (!isPublicRoute(req)) {
-    // Protect private endpoints. Clerk redirects unauthenticated users to /sign-in?redirect_url=...
+    // Protect /terminal, /portfolio, and private routes via Clerk auth
     await auth.protect();
   }
 

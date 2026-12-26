@@ -9,7 +9,6 @@ from app.core.database import init_db
 from app.api.v1.api import api_router
 from app.api.v1.orders import router as orders_router
 from app.api.v1.positions import router as positions_router
-from app.api.v1.market import router as market_router
 from app.api.ws.market_ws import router as ws_router
 from app.engine.binance_proxy import start_binance_proxy
 
@@ -62,7 +61,6 @@ app.add_middleware(
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(orders_router, tags=["Orders Alias"])
 app.include_router(positions_router, tags=["Positions Alias"])
-app.include_router(market_router, prefix=f"{settings.API_V1_STR}/market", tags=["Market Alias"])
 app.include_router(ws_router)
 
 
