@@ -26,7 +26,7 @@ import httpx
 import websockets
 
 from app.engine.connection_mgr import connection_manager
-from app.services.risk_service import evaluate_positions_sl_tp
+from app.services.risk_service import process_tick_triggers
 
 logger = logging.getLogger("zyntra.binance_proxy")
 
@@ -136,9 +136,9 @@ async def _process_binance_message(message_str: str) -> None:
         if normalized_sym != raw_sym:
             await connection_manager.broadcast_symbol(raw_sym, tick_payload)
 
-        # Trigger Stop Loss & Take Profit evaluations
+        # Trigger Limit Orders and Stop Loss / Take Profit evaluations
         asyncio.create_task(
-            evaluate_positions_sl_tp(normalized_sym, Decimal(str(bid)), Decimal(str(ask)))
+            process_tick_triggers(normalized_sym, Decimal(str(bid)), Decimal(str(ask)))
         )
 
     # 2. Handle 1-minute Candlestick (OHLC)
@@ -212,9 +212,9 @@ async def _broadcast_auxiliary_feed() -> None:
             latest_ticks[sym] = tick_payload
             await connection_manager.broadcast_symbol(sym, tick_payload)
 
-            # Trigger Stop Loss & Take Profit evaluations
+            # Trigger Limit Orders and Stop Loss / Take Profit evaluations
             asyncio.create_task(
-                evaluate_positions_sl_tp(sym, Decimal(str(bid)), Decimal(str(ask)))
+                process_tick_triggers(sym, Decimal(str(bid)), Decimal(str(ask)))
             )
 
 

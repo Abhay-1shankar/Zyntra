@@ -18,22 +18,16 @@ from app.models.account import TradingAccount
 from app.models.order import OrderSide
 from app.models.position import Position
 from app.schemas.position import PositionCloseResponse, PositionResponse
-from app.services.order_service import _resolve_market_price, get_or_create_account
+from app.services.order_service import (
+    _resolve_market_price,
+    get_contract_multiplier,
+    get_or_create_account,
+    validate_sl_tp_boundaries,
+)
 
 logger = logging.getLogger("zyntra.position_service")
 
-# Contract multiplier (1 unit of base asset per 1.00 lot for crypto/equities)
-CONTRACT_MULTIPLIERS = {
-    "BTCUSD": Decimal("1.0"),
-    "ETHUSD": Decimal("1.0"),
-    "XAUUSD": Decimal("1.0"),
-    "EURUSD": Decimal("100000.0"),  # Standard 100k FX lot
-    "US500": Decimal("1.0"),
-}
-
-
-def _get_multiplier(symbol: str) -> Decimal:
-    return CONTRACT_MULTIPLIERS.get(symbol.upper(), Decimal("1.0"))
+_get_multiplier = get_contract_multiplier
 
 
 async def get_open_positions(
@@ -261,28 +255,13 @@ async def update_position_risk(
         )
 
     # Validate boundaries against entry price
-    if pos.side == OrderSide.BUY:
-        if stop_loss is not None and stop_loss >= pos.entry_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Stop Loss for BUY (${stop_loss:,.2f}) must be strictly below entry price (${pos.entry_price:,.2f}).",
-            )
-        if take_profit is not None and take_profit <= pos.entry_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Take Profit for BUY (${take_profit:,.2f}) must be strictly above entry price (${pos.entry_price:,.2f}).",
-            )
-    else:  # SELL
-        if stop_loss is not None and stop_loss <= pos.entry_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Stop Loss for SELL (${stop_loss:,.2f}) must be strictly above entry price (${pos.entry_price:,.2f}).",
-            )
-        if take_profit is not None and take_profit >= pos.entry_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Take Profit for SELL (${take_profit:,.2f}) must be strictly below entry price (${pos.entry_price:,.2f}).",
-            )
+    validate_sl_tp_boundaries(
+        side=pos.side.value if hasattr(pos.side, "value") else str(pos.side),
+        reference_price=pos.entry_price,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        price_label="entry price",
+    )
 
     pos.stop_loss = stop_loss
     pos.take_profit = take_profit

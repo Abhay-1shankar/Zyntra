@@ -24,13 +24,15 @@ import {
   createChart,
   IChartApi,
   ISeriesApi,
+  IPriceLine,
+  LineStyle,
   CandlestickSeries,
   ColorType,
   CrosshairMode,
   CandlestickData,
   Time,
 } from "lightweight-charts";
-import { useMarketStore } from "@/store/market-store";
+import { useMarketStore, OrderItem, PositionItem } from "@/store/market-store";
 import { API_BASE_URL } from "@/lib/api";
 
 export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1D";
@@ -175,6 +177,7 @@ export function CandleChart({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
   const currentBarRef = useRef<{
     time: number;
     open: number;
@@ -207,6 +210,7 @@ export function CandleChart({
     ro.observe(containerRef.current);
 
     return () => {
+      priceLinesRef.current = [];
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -215,11 +219,97 @@ export function CandleChart({
     };
   }, [height]);
 
-  // 2. Fetch historical klines on mount or timeframe/symbol change & bucket incoming ticks
+  // 2. Fetch historical klines on mount or timeframe/symbol change, plot price lines, & bucket ticks
   useEffect(() => {
     const cleanSym = symbol.toUpperCase();
     const intervalSec = TIMEFRAME_SECONDS[timeframe] || 60;
     let aborted = false;
+
+    function syncPositionPriceLines(
+      openPositions: PositionItem[],
+      orders: OrderItem[]
+    ) {
+      const series = seriesRef.current;
+      if (!series) return;
+
+      for (const line of priceLinesRef.current) {
+        try {
+          series.removePriceLine(line);
+        } catch {}
+      }
+      priceLinesRef.current = [];
+
+      const matchingPositions = openPositions.filter(
+        (p) => p.symbol.toUpperCase() === cleanSym && p.isOpen
+      );
+      for (const pos of matchingPositions) {
+        const tag = pos.orderId || pos.id;
+        try {
+          priceLinesRef.current.push(
+            series.createPriceLine({
+              price: pos.entryPrice,
+              color: "#FCD535",
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: `${pos.side.toUpperCase()} ${pos.lots.toFixed(2)} #${tag}`,
+            })
+          );
+          if (pos.stopLoss !== undefined && pos.stopLoss !== null) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: pos.stopLoss,
+                color: "#F6465D",
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: `SL #${tag}`,
+              })
+            );
+          }
+          if (pos.takeProfit !== undefined && pos.takeProfit !== null) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: pos.takeProfit,
+                color: "#0ECB81",
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: `TP #${tag}`,
+              })
+            );
+          }
+        } catch {}
+      }
+
+      const pendingLimits = orders.filter(
+        (o) =>
+          o.symbol.toUpperCase() === cleanSym &&
+          o.orderType === "limit" &&
+          o.status === "pending" &&
+          o.requestedPrice !== undefined
+      );
+      for (const ord of pendingLimits) {
+        if (ord.requestedPrice === undefined) continue;
+        try {
+          priceLinesRef.current.push(
+            series.createPriceLine({
+              price: ord.requestedPrice,
+              color: ord.side === "buy" ? "#0ECB81" : "#F6465D",
+              lineWidth: 1,
+              lineStyle: LineStyle.SparseDotted,
+              axisLabelVisible: true,
+              title: `LIMIT ${ord.side.toUpperCase()} ${ord.lots.toFixed(2)}`,
+            })
+          );
+        } catch {}
+      }
+    }
+
+    const initialState = useMarketStore.getState();
+    let prevOpenPositions = initialState.openPositions;
+    let prevOrders = initialState.orders;
+    syncPositionPriceLines(prevOpenPositions, prevOrders);
 
     // 1. Immediately seed 150 clean deterministic OHLC candles synchronously on mount
     const initialCandles = generateFallbackCandles(cleanSym, timeframe, 150);
@@ -290,8 +380,14 @@ export function CandleChart({
 
     loadHistoricalKlines();
 
-    // 3. Real-Time OHLC Tick Bucketing (Zero 1-Second Flat Bars)
+    // 3. Real-Time OHLC Tick Bucketing & Imperative Price-Line Sync
     const unsubscribe = useMarketStore.subscribe((state) => {
+      if (state.openPositions !== prevOpenPositions || state.orders !== prevOrders) {
+        prevOpenPositions = state.openPositions;
+        prevOrders = state.orders;
+        syncPositionPriceLines(prevOpenPositions, prevOrders);
+      }
+
       if (!seriesRef.current) return;
 
       const tick = state.ticks[cleanSym];
@@ -368,6 +464,7 @@ export function CandleChart({
     return () => {
       aborted = true;
       unsubscribe();
+      syncPositionPriceLines([], []);
     };
   }, [symbol, timeframe]);
 

@@ -292,6 +292,8 @@ export default function PortfolioPage() {
   const setOpenPositions = useMarketStore((s) => s.setOpenPositions);
   const setClosedPositions = useMarketStore((s) => s.setClosedPositions);
   const closePositionLocally = useMarketStore((s) => s.closePositionLocally);
+  const liveNotification = useMarketStore((s) => s.liveNotification);
+  const clearLiveNotification = useMarketStore((s) => s.clearLiveNotification);
 
   const [activeTab, setActiveTab] = React.useState<"open" | "history">("open");
   const [closingId, setClosingId] = React.useState<number | null>(null);
@@ -569,8 +571,24 @@ export default function PortfolioPage() {
             <span className="text-[10px] uppercase font-sans text-[#71717A] font-medium tracking-wider">
               Free Margin
             </span>
-            <span className="text-[10px] font-mono tabular-nums text-[#A1A1AA]">
-              {account.usedMargin > 0 ? `${marginLevel.toFixed(1)}% Level` : "100% Free"}
+            <span
+              className={`text-[10px] font-mono tabular-nums font-semibold ${
+                account.usedMargin > 0 && marginLevel <= 50
+                  ? "text-[#F6465D]"
+                  : account.usedMargin > 0 && marginLevel <= 100
+                  ? "text-[#FCD535]"
+                  : "text-[#A1A1AA]"
+              }`}
+            >
+              {account.usedMargin > 0
+                ? `${marginLevel.toFixed(1)}%${
+                    marginLevel <= 50
+                      ? " · STOP-OUT"
+                      : marginLevel <= 100
+                      ? " · MARGIN CALL"
+                      : " Level"
+                  }`
+                : "100% Free"}
             </span>
           </div>
           <div className="text-xl font-bold font-mono tabular-nums text-[#0ECB81]">
@@ -583,6 +601,26 @@ export default function PortfolioPage() {
       </section>
 
       {/* ── Notification Banner (if any) ───────────────────────────── */}
+      {liveNotification && (
+        <div
+          className={`px-4 py-2 border-b text-xs flex items-center justify-between shrink-0 ${
+            liveNotification.kind === "sl" || liveNotification.kind === "stop_out"
+              ? "bg-[#F6465D]/10 border-[#F6465D]/30 text-[#F6465D]"
+              : liveNotification.kind === "tp"
+              ? "bg-[#0ECB81]/10 border-[#0ECB81]/30 text-[#0ECB81]"
+              : "bg-[#FCD535]/10 border-[#FCD535]/30 text-[#FCD535]"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{liveNotification.text}</span>
+          </div>
+          <button onClick={clearLiveNotification} className="cursor-pointer">
+            <XCircle className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {errorNotice && (
         <div className="px-4 py-2 bg-[#F6465D]/10 border-b border-[#F6465D]/30 text-[#F6465D] text-xs flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
@@ -896,6 +934,10 @@ export default function PortfolioPage() {
                           ) : pos.closedReason === "tp" || pos.closedReason === "tp_hit" ? (
                             <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30">
                               TP Hit
+                            </span>
+                          ) : pos.closedReason === "stop_out" ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/20 text-[#F6465D] border border-[#F6465D]/50">
+                              Stop-Out
                             </span>
                           ) : (
                             <span className="px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">

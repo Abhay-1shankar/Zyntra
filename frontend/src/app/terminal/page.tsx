@@ -274,12 +274,13 @@ function OrderTicket() {
     ? `$${tick.ask.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : "—";
 
+  const mult = getMultiplier(activeSymbol);
   const effectivePrice = orderType === "limit" && parseFloat(limitPrice) > 0
     ? parseFloat(limitPrice)
+    : tick
+    ? (selectedSide === "buy" ? tick.ask : tick.bid)
     : currentPrice;
-  const estimatedMargin = (numericLots * effectivePrice) / account.leverage;
-
-  const mult = getMultiplier(activeSymbol);
+  const estimatedMargin = (numericLots * effectivePrice * mult) / account.leverage;
   const slNum = enableSL && stopLoss.trim() !== "" ? parseFloat(stopLoss) : undefined;
   const tpNum = enableTP && takeProfit.trim() !== "" ? parseFloat(takeProfit) : undefined;
 
@@ -411,9 +412,17 @@ function OrderTicket() {
       } else {
         const serverData = await res.json();
         confirmOrderFill(clientOrderId, serverData);
-        setSuccessNotice(
-          `Filled ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} at $${serverData.fill_price.toLocaleString("en-US", { minimumFractionDigits: 2 })} (Order #${serverData.id})`
-        );
+        if ((serverData.status || "").toLowerCase() === "pending") {
+          const reqPx = Number(serverData.requested_price ?? requestedPriceNum ?? 0);
+          setSuccessNotice(
+            `Limit Order #${serverData.id} resting: ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} @ $${reqPx.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+          );
+        } else {
+          const fillPx = Number(serverData.fill_price ?? 0);
+          setSuccessNotice(
+            `Filled ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} at $${fillPx.toLocaleString("en-US", { minimumFractionDigits: 2 })} (Order #${serverData.id})`
+          );
+        }
 
         // Immediate state synchronization after mutation
         try {
@@ -993,9 +1002,13 @@ function TerminalBottomDock() {
   const openPositions = useMarketStore((s) => s.openPositions);
   const closedPositions = useMarketStore((s) => s.closedPositions);
   const closePositionLocally = useMarketStore((s) => s.closePositionLocally);
+  const cancelOrderLocally = useMarketStore((s) => s.cancelOrderLocally);
+  const liveNotification = useMarketStore((s) => s.liveNotification);
+  const clearLiveNotification = useMarketStore((s) => s.clearLiveNotification);
 
   const [activeTab, setActiveTab] = React.useState<"positions" | "history" | "orders">("positions");
   const [closingId, setClosingId] = React.useState<number | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = React.useState<number | null>(null);
   const [statusMsg, setStatusMsg] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
   const [editingRiskPos, setEditingRiskPos] = React.useState<PositionItem | null>(null);
 
@@ -1033,6 +1046,9 @@ function TerminalBottomDock() {
     return livePositions.reduce((sum, p) => sum + p.pnl, 0);
   }, [livePositions]);
   const totalEquity = (account.balance || 0) + totalUnrealizedPnL;
+  const marginLevel = account.usedMargin > 0 ? (totalEquity / account.usedMargin) * 100 : null;
+  const isMarginCall = marginLevel !== null && marginLevel <= 100 && marginLevel > 50;
+  const isStopOutZone = marginLevel !== null && marginLevel <= 50;
 
   const handleClose = async (positionId: number) => {
     setStatusMsg(null);
@@ -1095,6 +1111,42 @@ function TerminalBottomDock() {
     }
   };
 
+  const handleCancelOrder = async (serverOrderId: number) => {
+    setStatusMsg(null);
+    setCancellingOrderId(serverOrderId);
+    try {
+      const token = await getToken();
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/orders/${serverOrderId}/cancel`, {
+        method: "POST",
+        headers,
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setStatusMsg({ type: "error", text: err.detail || `Cancel failed (${res.status})` });
+      } else {
+        const data = await res.json();
+        cancelOrderLocally(serverOrderId, {
+          balance: data.balance,
+          equity: data.equity,
+          used_margin: data.used_margin,
+          free_margin: data.free_margin,
+        });
+        setStatusMsg({
+          type: "success",
+          text: `Cancelled pending limit order #${serverOrderId} (${data.symbol}) and released $${Number(data.margin_used).toFixed(2)} margin.`,
+        });
+      }
+    } catch (err: unknown) {
+      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Error cancelling order" });
+    } finally {
+      setCancellingOrderId(null);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full gap-2">
       {/* Dock Tabs Header */}
@@ -1143,8 +1195,34 @@ function TerminalBottomDock() {
           </button>
         </div>
 
-        {/* Live Equity & Free Margin Chips */}
+        {/* Live Equity, Margin Level & Free Margin Chips */}
         <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+          {marginLevel !== null && (
+            <div className="hidden lg:flex items-center gap-1.5 text-[11px]">
+              <span className="text-[#71717A] font-sans">Margin Lvl:</span>
+              <span
+                className={`font-semibold ${
+                  isStopOutZone
+                    ? "text-[#F6465D]"
+                    : isMarginCall
+                    ? "text-[#FCD535]"
+                    : "text-[#A1A1AA]"
+                }`}
+              >
+                {marginLevel.toFixed(1)}%
+              </span>
+              {isStopOutZone && (
+                <span className="px-1 py-0.2 text-[9px] font-sans font-bold uppercase bg-[#F6465D]/15 border border-[#F6465D]/40 text-[#F6465D] animate-pulse">
+                  STOP-OUT ≤50%
+                </span>
+              )}
+              {isMarginCall && (
+                <span className="px-1 py-0.2 text-[9px] font-sans font-bold uppercase bg-[#FCD535]/15 border border-[#FCD535]/40 text-[#FCD535]">
+                  MARGIN CALL
+                </span>
+              )}
+            </div>
+          )}
           <div className="hidden sm:flex items-center gap-1 text-[11px]">
             <span className="text-[#71717A] font-sans">Equity:</span>
             <span className="font-semibold text-[#F4F4F5]">
@@ -1165,6 +1243,23 @@ function TerminalBottomDock() {
           </div>
         </div>
       </div>
+
+      {liveNotification && (
+        <div
+          className={`px-2.5 py-1 text-xs font-sans border shrink-0 flex items-center justify-between ${
+            liveNotification.kind === "sl" || liveNotification.kind === "stop_out"
+              ? "bg-[#F6465D]/10 border-[#F6465D]/30 text-[#F6465D]"
+              : liveNotification.kind === "tp"
+              ? "bg-[#0ECB81]/10 border-[#0ECB81]/30 text-[#0ECB81]"
+              : "bg-[#FCD535]/10 border-[#FCD535]/30 text-[#FCD535]"
+          }`}
+        >
+          <span>{liveNotification.text}</span>
+          <button onClick={clearLiveNotification} className="text-[10px] uppercase font-mono cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <div
@@ -1378,6 +1473,10 @@ function TerminalBottomDock() {
                           <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30">
                             TP Hit
                           </span>
+                        ) : pos.closedReason === "stop_out" ? (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/20 text-[#F6465D] border border-[#F6465D]/50">
+                            Stop-Out
+                          </span>
                         ) : (
                           <span className="px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
                             Manual
@@ -1411,10 +1510,11 @@ function TerminalBottomDock() {
                   <th className="py-2 px-3 font-medium">Symbol</th>
                   <th className="py-2 px-3 font-medium">Type</th>
                   <th className="py-2 px-3 font-medium">Volume</th>
-                  <th className="py-2 px-3 font-medium text-right">Fill Price</th>
+                  <th className="py-2 px-3 font-medium text-right">Req / Fill Price</th>
                   <th className="py-2 px-3 font-medium text-right">SL / TP</th>
                   <th className="py-2 px-3 font-medium text-right">Margin</th>
                   <th className="py-2 px-3 font-medium text-right">Status</th>
+                  <th className="py-2 px-3 font-medium text-center">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#222226]">
@@ -1441,7 +1541,11 @@ function TerminalBottomDock() {
                       {o.lots.toFixed(2)}
                     </td>
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-medium">
-                      {o.fillPrice ? `$${o.fillPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "At Market"}
+                      {o.fillPrice
+                        ? `$${o.fillPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+                        : o.requestedPrice
+                        ? `Limit $${o.requestedPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+                        : "At Market"}
                     </td>
                     <td className="py-2 px-3 font-mono tabular-nums text-right text-[11px] text-[#71717A]">
                       {o.stopLoss || o.takeProfit ? (
@@ -1470,11 +1574,29 @@ function TerminalBottomDock() {
                           FILLED
                         </span>
                       )}
+                      {o.status === "cancelled" && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-none bg-[#1C1C1F] border border-[#222226] text-[#71717A] text-[11px] font-sans font-medium">
+                          CANCELLED
+                        </span>
+                      )}
                       {o.status === "rejected" && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-none bg-[#F6465D]/15 border border-[#F6465D]/30 text-[#F6465D] text-[11px] font-sans font-medium" title={o.errorMessage}>
                           <XCircle className="w-3 h-3" />
                           REJECTED
                         </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {o.status === "pending" && o.serverId ? (
+                        <button
+                          onClick={() => handleCancelOrder(o.serverId!)}
+                          disabled={cancellingOrderId === o.serverId}
+                          className="px-2 py-0.5 text-[11px] font-sans font-medium rounded-none bg-[#1C1C1F] hover:bg-[#F6465D] text-[#A1A1AA] hover:text-white border border-[#222226] transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {cancellingOrderId === o.serverId ? "CANCELLING..." : "CANCEL"}
+                        </button>
+                      ) : (
+                        <span className="text-[#52525B]">—</span>
                       )}
                     </td>
                   </tr>
@@ -1581,6 +1703,24 @@ export default function TerminalPage() {
           }
         } catch (histErr) {
           console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/positions/history:`, histErr);
+        }
+
+        // 4. Orders audit & pending limit orders sync
+        try {
+          const ordRes = await fetch(`${API_BASE_URL}/api/v1/orders/history`, { headers });
+          if (ordRes.ok) {
+            const ordData = await ordRes.json();
+            if (isMounted) {
+              setOrdersHistory(ordData);
+            }
+          } else {
+            console.error(
+              `[Terminal] GET ${API_BASE_URL}/api/v1/orders/history failed (${ordRes.status}):`,
+              await ordRes.text().catch(() => "")
+            );
+          }
+        } catch (ordErr) {
+          console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/orders/history:`, ordErr);
         }
       } catch (err) {
         console.error("[Terminal] Initial state hydration error:", err);

@@ -89,18 +89,8 @@ def _decode_token(token: str) -> dict[str, Any]:
     return header
 
 
-async def verify_clerk_token(
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer_scheme),
-) -> dict[str, Any]:
-    """
-    FastAPI dependency. Injects the verified Clerk JWT payload into the route.
-    Usage:
-        @router.get("/me")
-        async def get_me(token: dict = Depends(verify_clerk_token)):
-            clerk_user_id = token["sub"]
-    """
-    token = credentials.credentials
-
+async def verify_clerk_jwt_string(token: str) -> dict[str, Any]:
+    """Verifies a raw Clerk RS256 JWT string against cached JWKS."""
     try:
         header = jwt.get_unverified_header(token)
     except jwt.DecodeError as exc:
@@ -136,6 +126,19 @@ async def verify_clerk_token(
     return payload
 
 
+async def verify_clerk_token(
+    credentials: HTTPAuthorizationCredentials = Depends(_bearer_scheme),
+) -> dict[str, Any]:
+    """
+    FastAPI dependency. Injects the verified Clerk JWT payload into the route.
+    Usage:
+        @router.get("/me")
+        async def get_me(token: dict = Depends(verify_clerk_token)):
+            clerk_user_id = token["sub"]
+    """
+    return await verify_clerk_jwt_string(credentials.credentials)
+
+
 async def verify_clerk_token_ws(websocket: WebSocket, token: Optional[str] = None) -> dict[str, Any]:
     """
     WebSocket variant — clients send the token as a query param:
@@ -146,12 +149,8 @@ async def verify_clerk_token_ws(websocket: WebSocket, token: Optional[str] = Non
         await websocket.close(code=4001, reason="Missing auth token")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing token")
 
-    # Reuse the same HTTP verification logic
-    class _FakeCredentials:
-        credentials = token
-
     try:
-        return await verify_clerk_token(credentials=_FakeCredentials())  # type: ignore[arg-type]
+        return await verify_clerk_jwt_string(token)
     except HTTPException as exc:
         await websocket.close(code=4001, reason=exc.detail)
         raise

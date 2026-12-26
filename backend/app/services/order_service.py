@@ -27,7 +27,56 @@ logger = logging.getLogger("zyntra.order_service")
 FALLBACK_PRICES = {
     "BTCUSD": {"bid": Decimal("69420.00"), "ask": Decimal("69420.50")},
     "ETHUSD": {"bid": Decimal("2510.00"), "ask": Decimal("2510.50")},
+    "XAUUSD": {"bid": Decimal("2684.00"), "ask": Decimal("2684.35")},
+    "EURUSD": {"bid": Decimal("1.05420"), "ask": Decimal("1.05432")},
+    "US500": {"bid": Decimal("5980.00"), "ask": Decimal("5980.50")},
 }
+
+CONTRACT_MULTIPLIERS = {
+    "BTCUSD": Decimal("1.0"),
+    "ETHUSD": Decimal("1.0"),
+    "XAUUSD": Decimal("1.0"),
+    "EURUSD": Decimal("100000.0"),  # Standard 100k FX lot
+    "US500": Decimal("1.0"),
+}
+
+
+def get_contract_multiplier(symbol: str) -> Decimal:
+    """Returns the notional contract multiplier for a symbol."""
+    return CONTRACT_MULTIPLIERS.get(symbol.upper(), Decimal("1.0"))
+
+
+def validate_sl_tp_boundaries(
+    side: str,
+    reference_price: Decimal,
+    stop_loss: Optional[Decimal],
+    take_profit: Optional[Decimal],
+    price_label: str = "execution price",
+) -> None:
+    """Validates SL and TP triggers against entry/requested price boundaries."""
+    side_lower = side.lower()
+    if side_lower == "buy":
+        if stop_loss is not None and stop_loss >= reference_price:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stop Loss for BUY (${stop_loss:,.2f}) must be strictly below {price_label} (${reference_price:,.2f}).",
+            )
+        if take_profit is not None and take_profit <= reference_price:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Take Profit for BUY (${take_profit:,.2f}) must be strictly above {price_label} (${reference_price:,.2f}).",
+            )
+    else:
+        if stop_loss is not None and stop_loss <= reference_price:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stop Loss for SELL (${stop_loss:,.2f}) must be strictly above {price_label} (${reference_price:,.2f}).",
+            )
+        if take_profit is not None and take_profit >= reference_price:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Take Profit for SELL (${take_profit:,.2f}) must be strictly below {price_label} (${reference_price:,.2f}).",
+            )
 
 
 async def get_or_create_account(
@@ -104,12 +153,10 @@ async def execute_order(
     email: Optional[str] = None,
 ) -> OrderExecuteResponse:
     """
-    Executes a market order:
-      1. Resolves authoritative market price from Binance proxy.
-      2. Computes margin requirement: (Lots * Price) / Leverage.
-      3. Validates Free Margin >= Required Margin.
-      4. Saves Order and Position to PostgreSQL in an atomic commit.
-      5. Deducts used margin from account balance.
+    Executes a market or limit order:
+      - Market orders fill immediately at live Bid (Sell) / Ask (Buy).
+      - Marketable limit orders (Buy Limit >= Ask or Sell Limit <= Bid) fill immediately with price improvement.
+      - Non-marketable limit orders rest as PENDING, reserving margin until matched by the tick engine.
     """
     clean_sym = request.symbol.upper()
     side_lower = request.side.lower()
@@ -118,47 +165,47 @@ async def execute_order(
     # 1. Fetch or create trading account
     account = await get_or_create_account(session, clerk_user_id, email)
 
-    # 2. Determine execution price
-    if order_type_lower == "market":
-        fill_price = _resolve_market_price(clean_sym, side_lower)
-    else:
-        # Limit order: uses user requested price
+    # 2. Resolve execution or resting limit price
+    live_market_price = _resolve_market_price(clean_sym, side_lower)
+    is_immediate_fill = True
+    requested_price = live_market_price
+    fill_price: Optional[Decimal] = live_market_price
+
+    if order_type_lower == "limit":
         if not request.requested_price or request.requested_price <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Limit orders require a valid requested_price.",
             )
-        fill_price = request.requested_price
+        requested_price = request.requested_price
+
+        # Marketable limit fills immediately at better or equal top-of-book price
+        if side_lower == "buy" and requested_price >= live_market_price:
+            fill_price = live_market_price
+            is_immediate_fill = True
+        elif side_lower == "sell" and requested_price <= live_market_price:
+            fill_price = live_market_price
+            is_immediate_fill = True
+        else:
+            fill_price = None
+            is_immediate_fill = False
+
+    ref_price = fill_price if fill_price is not None else requested_price
 
     # 3. Validate Stop Loss (SL) and Take Profit (TP) if supplied
     sl = request.stop_loss
     tp = request.take_profit
+    validate_sl_tp_boundaries(
+        side=side_lower,
+        reference_price=ref_price,
+        stop_loss=sl,
+        take_profit=tp,
+        price_label="execution price" if is_immediate_fill else "limit price",
+    )
 
-    if side_lower == "buy":
-        if sl is not None and sl >= fill_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Stop Loss for BUY (${sl:,.2f}) must be strictly below execution price (${fill_price:,.2f}).",
-            )
-        if tp is not None and tp <= fill_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Take Profit for BUY (${tp:,.2f}) must be strictly above execution price (${fill_price:,.2f}).",
-            )
-    else:  # sell
-        if sl is not None and sl <= fill_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Stop Loss for SELL (${sl:,.2f}) must be strictly above execution price (${fill_price:,.2f}).",
-            )
-        if tp is not None and tp >= fill_price:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Take Profit for SELL (${tp:,.2f}) must be strictly below execution price (${fill_price:,.2f}).",
-            )
-
-    # 4. Calculate margin requirement
-    notional_value = request.lots * fill_price
+    # 4. Calculate margin requirement (including contract multiplier)
+    mult = get_contract_multiplier(clean_sym)
+    notional_value = request.lots * ref_price * mult
     leverage = Decimal(str(account.leverage))
     margin_required = round(notional_value / leverage, 4)
 
@@ -181,40 +228,44 @@ async def execute_order(
         symbol=clean_sym,
         side=OrderSide.BUY if side_lower == "buy" else OrderSide.SELL,
         order_type=OrderType.MARKET if order_type_lower == "market" else OrderType.LIMIT,
-        status=OrderStatus.FILLED,
+        status=OrderStatus.FILLED if is_immediate_fill else OrderStatus.PENDING,
         lots=request.lots,
-        requested_price=request.requested_price or fill_price,
-        fill_price=fill_price,
+        requested_price=requested_price,
+        fill_price=fill_price if is_immediate_fill else None,
         stop_loss=sl,
         take_profit=tp,
         margin_used=margin_required,
         client_order_id=request.client_order_id,
         created_at=now,
-        filled_at=now,
+        filled_at=now if is_immediate_fill else None,
     )
     session.add(order)
     await session.flush()  # Generates order.id
 
-    # 7. Create Position record for portfolio tracking
-    position = Position(
-        account_id=account.id,  # type: ignore
-        clerk_user_id=clerk_user_id,
-        order_id=order.id,  # type: ignore
-        symbol=clean_sym,
-        side=OrderSide.BUY if side_lower == "buy" else OrderSide.SELL,
-        lots=request.lots,
-        entry_price=fill_price,
-        current_price=fill_price,
-        stop_loss=sl,
-        take_profit=tp,
-        margin_used=margin_required,
-        unrealized_pnl=Decimal("0.00"),
-        is_open=True,
-        opened_at=now,
-    )
-    session.add(position)
+    position_id: Optional[int] = None
+    if is_immediate_fill and fill_price is not None:
+        # 7. Create Position record for portfolio tracking
+        position = Position(
+            account_id=account.id,  # type: ignore
+            clerk_user_id=clerk_user_id,
+            order_id=order.id,  # type: ignore
+            symbol=clean_sym,
+            side=OrderSide.BUY if side_lower == "buy" else OrderSide.SELL,
+            lots=request.lots,
+            entry_price=fill_price,
+            current_price=fill_price,
+            stop_loss=sl,
+            take_profit=tp,
+            margin_used=margin_required,
+            unrealized_pnl=Decimal("0.00"),
+            is_open=True,
+            opened_at=now,
+        )
+        session.add(position)
+        await session.flush()
+        position_id = position.id
 
-    # 8. Update account margin
+    # 8. Reserve or lock account margin
     account.used_margin += margin_required
     account.updated_at = now
     session.add(account)
@@ -226,20 +277,21 @@ async def execute_order(
     new_free_margin = float(account.balance - account.used_margin)
 
     logger.info(
-        f"Order #{order.id} FILLED: {order.side.value.upper()} {order.lots} {order.symbol} @ "
-        f"${float(fill_price):,.2f} | Margin: ${float(margin_required):,.2f} | User: {clerk_user_id}"
+        f"Order #{order.id} {order.status.value.upper()}: {order.side.value.upper()} {order.lots} {order.symbol} "
+        f"@ ${float(ref_price):,.2f} | Margin: ${float(margin_required):,.2f} | User: {clerk_user_id}"
     )
 
     return OrderExecuteResponse(
         id=order.id,  # type: ignore
-        position_id=position.id,  # type: ignore
+        position_id=position_id,
         client_order_id=order.client_order_id,
         symbol=order.symbol,
         side=order.side.value,
         order_type=order.order_type.value,
         status=order.status.value,
         lots=float(order.lots),
-        fill_price=float(fill_price),
+        requested_price=float(requested_price),
+        fill_price=float(fill_price) if fill_price is not None else None,
         stop_loss=float(sl) if sl is not None else None,
         take_profit=float(tp) if tp is not None else None,
         margin_used=float(margin_required),
@@ -249,5 +301,76 @@ async def execute_order(
         free_margin=new_free_margin,
         created_at=order.created_at.isoformat(),
         filled_at=order.filled_at.isoformat() if order.filled_at else None,
+    )
+
+
+async def cancel_order(
+    session: AsyncSession,
+    clerk_user_id: str,
+    order_id: int,
+) -> OrderExecuteResponse:
+    """Cancels a resting pending Limit order and releases its reserved margin."""
+    stmt = (
+        select(Order)
+        .where(Order.id == order_id)
+        .where(Order.clerk_user_id == clerk_user_id)
+    )
+    res = await session.execute(stmt)
+    order = res.scalars().first()
+
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Order #{order_id} not found.",
+        )
+
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only pending orders can be cancelled (current status: {order.status.value}).",
+        )
+
+    acct_stmt = select(TradingAccount).where(TradingAccount.id == order.account_id)
+    acct_res = await session.execute(acct_stmt)
+    account = acct_res.scalars().first()
+    if not account:
+        account = await get_or_create_account(session, clerk_user_id)
+
+    now = datetime.now(timezone.utc)
+    account.used_margin = max(Decimal("0.00"), account.used_margin - order.margin_used)
+    account.updated_at = now
+    session.add(account)
+
+    order.status = OrderStatus.CANCELLED
+    order.closed_at = now
+    session.add(order)
+
+    await session.commit()
+    await session.refresh(order)
+    await session.refresh(account)
+
+    new_free_margin = float(account.balance - account.used_margin)
+    logger.info(f"Pending Order #{order.id} CANCELLED by user {clerk_user_id}. Released ${order.margin_used:,.2f}.")
+
+    return OrderExecuteResponse(
+        id=order.id,  # type: ignore
+        position_id=None,
+        client_order_id=order.client_order_id,
+        symbol=order.symbol,
+        side=order.side.value,
+        order_type=order.order_type.value,
+        status=order.status.value,
+        lots=float(order.lots),
+        requested_price=float(order.requested_price) if order.requested_price is not None else None,
+        fill_price=None,
+        stop_loss=float(order.stop_loss) if order.stop_loss is not None else None,
+        take_profit=float(order.take_profit) if order.take_profit is not None else None,
+        margin_used=float(order.margin_used),
+        balance=float(account.balance),
+        equity=float(account.equity),
+        used_margin=float(account.used_margin),
+        free_margin=new_free_margin,
+        created_at=order.created_at.isoformat(),
+        filled_at=None,
     )
 

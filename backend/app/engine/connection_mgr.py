@@ -40,6 +40,14 @@ class ConnectionManager:
                 self.user_connections[user_id].discard(websocket)
                 if not self.user_connections[user_id]:
                     del self.user_connections[user_id]
+            else:
+                empty_users = []
+                for uid, sockets in self.user_connections.items():
+                    sockets.discard(websocket)
+                    if not sockets:
+                        empty_users.append(uid)
+                for uid in empty_users:
+                    del self.user_connections[uid]
 
         logger.info(f"WebSocket client disconnected. Remaining active: {len(self.active_connections)}")
 

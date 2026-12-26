@@ -13,9 +13,12 @@ When a client subscribes, the server returns:
 """
 
 import json
+import logging
 import time
+from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.core.security import verify_clerk_jwt_string
 from app.engine.binance_proxy import (
     get_cached_candles,
     get_latest_snapshot,
@@ -23,6 +26,7 @@ from app.engine.binance_proxy import (
 )
 from app.engine.connection_mgr import connection_manager
 
+logger = logging.getLogger("zyntra.market_ws")
 router = APIRouter()
 
 # Default fallback quote if upstream hasn't ticked yet
@@ -54,6 +58,7 @@ def _build_snapshots(symbols: list[str]) -> list[dict]:
 @router.websocket("/ws/market-data")
 async def market_data_websocket(websocket: WebSocket) -> None:
     await connection_manager.connect(websocket)
+    authenticated_user_id: Optional[str] = None
     try:
         await websocket.send_json({
             "type": "connection_ack",
@@ -74,6 +79,24 @@ async def market_data_websocket(websocket: WebSocket) -> None:
 
             if action == "ping":
                 await websocket.send_json({"type": "pong", "timestamp": int(time.time() * 1000)})
+
+            elif action == "auth":
+                token = payload.get("token")
+                if isinstance(token, str) and token.strip():
+                    try:
+                        claims = await verify_clerk_jwt_string(token.strip())
+                        authenticated_user_id = claims["sub"]
+                        await connection_manager.register_user(authenticated_user_id, websocket)
+                        await websocket.send_json({
+                            "type": "authenticated",
+                            "user_id": authenticated_user_id,
+                        })
+                    except Exception as exc:
+                        logger.warning(f"WebSocket user auth failed: {exc}")
+                        await websocket.send_json({
+                            "type": "auth_error",
+                            "message": "Authentication failed",
+                        })
 
             elif action == "subscribe":
                 symbols: list[str] = payload.get("symbols", [])
@@ -104,6 +127,6 @@ async def market_data_websocket(websocket: WebSocket) -> None:
                     await websocket.send_json({"type": "unsubscribed", "symbols": clean})
 
     except WebSocketDisconnect:
-        await connection_manager.disconnect(websocket)
+        await connection_manager.disconnect(websocket, user_id=authenticated_user_id)
     except Exception:
-        await connection_manager.disconnect(websocket)
+        await connection_manager.disconnect(websocket, user_id=authenticated_user_id)

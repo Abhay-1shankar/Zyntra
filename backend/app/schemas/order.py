@@ -33,7 +33,8 @@ class OrderExecuteResponse(BaseModel):
     order_type: str
     status: str
     lots: float
-    fill_price: float
+    requested_price: Optional[float] = None
+    fill_price: Optional[float] = None
     stop_loss: Optional[float] = None
     take_profit: Optional[float] = None
     margin_used: float

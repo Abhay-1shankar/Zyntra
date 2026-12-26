@@ -18,7 +18,7 @@ from app.schemas.order import (
     OrderExecuteRequest,
     OrderExecuteResponse,
 )
-from app.services.order_service import execute_order, get_or_create_account
+from app.services.order_service import cancel_order, execute_order, get_or_create_account
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 
@@ -69,6 +69,21 @@ async def get_account_summary(
     )
 
 
+@router.post("/{order_id}/cancel", response_model=OrderExecuteResponse)
+async def cancel_pending_order(
+    order_id: int,
+    session: AsyncSession = Depends(get_session),
+    token: dict = Depends(verify_clerk_token),
+) -> OrderExecuteResponse:
+    """Cancels a resting pending Limit order and releases its reserved margin."""
+    clerk_user_id = token["sub"]
+    return await cancel_order(
+        session=session,
+        clerk_user_id=clerk_user_id,
+        order_id=order_id,
+    )
+
+
 @router.get("/history", response_model=List[OrderExecuteResponse])
 async def get_order_history(
     limit: int = 50,
@@ -99,7 +114,10 @@ async def get_order_history(
             order_type=o.order_type.value,
             status=o.status.value,
             lots=float(o.lots),
-            fill_price=float(o.fill_price or o.requested_price or 0.0),
+            requested_price=float(o.requested_price) if o.requested_price is not None else None,
+            fill_price=float(o.fill_price) if o.fill_price is not None else None,
+            stop_loss=float(o.stop_loss) if o.stop_loss is not None else None,
+            take_profit=float(o.take_profit) if o.take_profit is not None else None,
             margin_used=float(o.margin_used),
             balance=float(account.balance),
             equity=float(account.equity),

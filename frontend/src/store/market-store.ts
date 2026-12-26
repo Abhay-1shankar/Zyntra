@@ -55,10 +55,66 @@ export interface OrderItem {
   fillPrice?: number;
   stopLoss?: number;
   takeProfit?: number;
-  status: "pending" | "filled" | "rejected";
+  status: "pending" | "filled" | "rejected" | "cancelled";
   marginUsed: number;
   errorMessage?: string;
   createdAt: number;
+}
+
+export interface LiveTradeNotification {
+  id: string;
+  kind: "sl" | "tp" | "limit_fill" | "stop_out";
+  text: string;
+}
+
+const CONTRACT_MULTIPLIERS: Record<string, number> = {
+  BTCUSD: 1.0,
+  ETHUSD: 1.0,
+  XAUUSD: 1.0,
+  EURUSD: 100000.0,
+  US500: 1.0,
+};
+
+function getMultiplier(symbol: string): number {
+  return CONTRACT_MULTIPLIERS[symbol.toUpperCase()] || 1.0;
+}
+
+export function normalizeOrder(raw: any): OrderItem {
+  return {
+    id: raw.client_order_id || String(raw.id),
+    serverId: typeof raw.id === "number" ? raw.id : undefined,
+    symbol: (raw.symbol || "").toUpperCase(),
+    side: (raw.side || "buy").toLowerCase() as "buy" | "sell",
+    orderType: (raw.order_type || raw.orderType || "market").toLowerCase() as "market" | "limit",
+    lots: Number(raw.lots ?? 0),
+    requestedPrice:
+      raw.requested_price !== undefined && raw.requested_price !== null
+        ? Number(raw.requested_price)
+        : raw.requestedPrice !== undefined && raw.requestedPrice !== null
+        ? Number(raw.requestedPrice)
+        : undefined,
+    fillPrice:
+      raw.fill_price !== undefined && raw.fill_price !== null
+        ? Number(raw.fill_price)
+        : raw.fillPrice !== undefined && raw.fillPrice !== null
+        ? Number(raw.fillPrice)
+        : undefined,
+    stopLoss:
+      raw.stop_loss !== undefined && raw.stop_loss !== null
+        ? Number(raw.stop_loss)
+        : raw.stopLoss !== undefined && raw.stopLoss !== null
+        ? Number(raw.stopLoss)
+        : undefined,
+    takeProfit:
+      raw.take_profit !== undefined && raw.take_profit !== null
+        ? Number(raw.take_profit)
+        : raw.takeProfit !== undefined && raw.takeProfit !== null
+        ? Number(raw.takeProfit)
+        : undefined,
+    status: (raw.status || "pending").toLowerCase() as OrderItem["status"],
+    marginUsed: Number(raw.margin_used ?? raw.marginUsed ?? 0),
+    createdAt: raw.created_at ? new Date(raw.created_at).getTime() : Number(raw.createdAt ?? Date.now()),
+  };
 }
 
 export interface PositionItem {
@@ -145,6 +201,7 @@ interface MarketState {
   orders: OrderItem[];
   openPositions: PositionItem[];
   closedPositions: PositionItem[];
+  liveNotification: LiveTradeNotification | null;
 
   // Market Actions
   setTick: (tick: Tick) => void;
@@ -169,19 +226,32 @@ interface MarketState {
     clientOrderId: string,
     serverData: {
       id: number;
-      fill_price: number;
+      status?: string;
+      requested_price?: number | null;
+      fill_price?: number | null;
+      stop_loss?: number | null;
+      take_profit?: number | null;
       margin_used: number;
       balance: number;
       equity: number;
       used_margin: number;
       free_margin: number;
-      position_id?: number;
+      position_id?: number | null;
     }
   ) => void;
 
   rejectOptimisticOrder: (clientOrderId: string, errorMessage: string) => void;
+  cancelOrderLocally: (
+    orderId: number,
+    accountData: { balance: number; equity: number; used_margin: number; free_margin: number }
+  ) => void;
+  handleLimitOrderFilledEvent: (payload: {
+    order: any;
+    position: any;
+    account: { balance: number; equity: number; used_margin: number; free_margin: number };
+  }) => void;
   syncAccount: (data: Partial<AccountState>) => void;
-  setOrdersHistory: (orders: OrderItem[]) => void;
+  setOrdersHistory: (orders: any[]) => void;
 
   // Position Lifecycle Actions
   setOpenPositions: (positions: PositionItem[]) => void;
@@ -198,8 +268,11 @@ interface MarketState {
       newUsedMargin: number;
       newFreeMargin: number;
       closedAt: string;
-    }
+      closedReason?: string;
+    },
+    notifyLiveTrigger?: boolean
   ) => void;
+  clearLiveNotification: () => void;
 }
 
 const MAX_CANDLE_HISTORY = 300;
@@ -229,6 +302,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   orders: [],
   openPositions: [],
   closedPositions: [],
+  liveNotification: null,
 
   // Market Actions
   setTick: (tick) =>
@@ -307,7 +381,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       }
     }
 
-    const notional = params.lots * estPrice;
+    const notional = params.lots * estPrice * getMultiplier(cleanSym);
     const estMargin = Number((notional / state.account.leverage).toFixed(4));
 
     if (state.account.freeMargin < estMargin) {
@@ -353,32 +427,49 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   // Authoritative server reconciliation
   confirmOrderFill: (clientOrderId, serverData) => {
     set((state) => {
-      const filledOrder = state.orders.find((o) => o.id === clientOrderId);
+      const targetOrder = state.orders.find((o) => o.id === clientOrderId);
+      const isPending = (serverData.status || "filled").toLowerCase() === "pending";
       const updatedOrders = state.orders.map((o) =>
         o.id === clientOrderId
           ? {
               ...o,
               serverId: serverData.id,
-              status: "filled" as const,
-              fillPrice: serverData.fill_price,
+              status: isPending ? ("pending" as const) : ("filled" as const),
+              requestedPrice:
+                serverData.requested_price !== undefined && serverData.requested_price !== null
+                  ? Number(serverData.requested_price)
+                  : o.requestedPrice,
+              fillPrice:
+                !isPending && serverData.fill_price !== undefined && serverData.fill_price !== null
+                  ? Number(serverData.fill_price)
+                  : undefined,
               marginUsed: serverData.margin_used,
             }
           : o
       );
 
-      // Create new open position
+      // Create new open position only when immediately filled
       let nextOpenPositions = state.openPositions;
-      if (filledOrder) {
+      if (targetOrder && !isPending && serverData.fill_price != null) {
+        const fillPx = Number(serverData.fill_price);
         const newPos: PositionItem = {
           id: serverData.position_id || Date.now(),
           accountId: 1,
           clerkUserId: "",
           orderId: serverData.id,
-          symbol: filledOrder.symbol,
-          side: filledOrder.side,
-          lots: filledOrder.lots,
-          entryPrice: serverData.fill_price,
-          currentPrice: serverData.fill_price,
+          symbol: targetOrder.symbol,
+          side: targetOrder.side,
+          lots: targetOrder.lots,
+          entryPrice: fillPx,
+          currentPrice: fillPx,
+          stopLoss:
+            serverData.stop_loss !== undefined && serverData.stop_loss !== null
+              ? Number(serverData.stop_loss)
+              : targetOrder.stopLoss,
+          takeProfit:
+            serverData.take_profit !== undefined && serverData.take_profit !== null
+              ? Number(serverData.take_profit)
+              : targetOrder.takeProfit,
           marginUsed: serverData.margin_used,
           unrealizedPnl: 0.0,
           isOpen: true,
@@ -443,9 +534,69 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       },
     })),
 
-  setOrdersHistory: (orders) =>
+  cancelOrderLocally: (orderId, accountData) => {
+    set((state) => ({
+      orders: state.orders.map((o) =>
+        o.serverId === orderId || o.id === String(orderId)
+          ? { ...o, status: "cancelled" as const }
+          : o
+      ),
+      account: {
+        ...state.account,
+        balance: Number(accountData.balance),
+        equity: Number(accountData.equity),
+        usedMargin: Number(accountData.used_margin),
+        freeMargin: Number(accountData.free_margin),
+      },
+    }));
+  },
+
+  handleLimitOrderFilledEvent: (payload) => {
+    set((state) => {
+      const normalizedOrder = normalizeOrder(payload.order);
+      const normalizedPos = normalizePosition(payload.position);
+
+      const existsOrder = state.orders.some(
+        (o) =>
+          (normalizedOrder.serverId && o.serverId === normalizedOrder.serverId) ||
+          o.id === normalizedOrder.id
+      );
+      const updatedOrders = existsOrder
+        ? state.orders.map((o) =>
+            (normalizedOrder.serverId && o.serverId === normalizedOrder.serverId) ||
+            o.id === normalizedOrder.id
+              ? normalizedOrder
+              : o
+          )
+        : [normalizedOrder, ...state.orders];
+
+      const existsPos = state.openPositions.some((p) => p.id === normalizedPos.id);
+      const nextOpenPositions = existsPos
+        ? state.openPositions
+        : [normalizedPos, ...state.openPositions];
+
+      return {
+        orders: updatedOrders,
+        openPositions: nextOpenPositions,
+        account: {
+          ...state.account,
+          balance: Number(payload.account.balance),
+          equity: Number(payload.account.equity),
+          usedMargin: Number(payload.account.used_margin),
+          freeMargin: Number(payload.account.free_margin),
+        },
+        liveNotification: {
+          id: `limit_${normalizedOrder.serverId ?? normalizedOrder.id}_${Date.now()}`,
+          kind: "limit_fill",
+          text: `Limit Order #${normalizedOrder.serverId ?? normalizedOrder.id} filled: ${normalizedOrder.side.toUpperCase()} ${normalizedOrder.lots.toFixed(2)} ${normalizedOrder.symbol} @ $${(normalizedOrder.fillPrice ?? 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
+        },
+      };
+    });
+  },
+
+  setOrdersHistory: (orders: any[]) =>
     set(() => ({
-      orders,
+      orders: Array.isArray(orders) ? orders.map(normalizeOrder) : [],
     })),
 
   setOpenPositions: (positions: any[]) =>
@@ -472,27 +623,51 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     }));
   },
 
-  closePositionLocally: (positionId, closeData) => {
+  closePositionLocally: (positionId, closeData, notifyLiveTrigger = false) => {
     set((state) => {
       const targetPos = state.openPositions.find((p) => p.id === positionId);
       const remainingOpen = state.openPositions.filter((p) => p.id !== positionId);
 
       let updatedClosed = state.closedPositions;
-      if (targetPos) {
+      if (targetPos && !state.closedPositions.some((c) => c.id === positionId)) {
         const closedEntry: PositionItem = {
           ...targetPos,
           isOpen: false,
           closePrice: closeData.closePrice,
           realizedPnl: closeData.realizedPnl,
           closedAt: closeData.closedAt,
+          closedReason: closeData.closedReason ?? targetPos.closedReason,
           unrealizedPnl: 0.0,
         };
         updatedClosed = [closedEntry, ...state.closedPositions];
       }
 
+      let nextNotification = state.liveNotification;
+      if (
+        notifyLiveTrigger &&
+        targetPos &&
+        (closeData.closedReason === "sl" ||
+          closeData.closedReason === "tp" ||
+          closeData.closedReason === "stop_out")
+      ) {
+        const label =
+          closeData.closedReason === "sl"
+            ? "Stop Loss Hit"
+            : closeData.closedReason === "tp"
+            ? "Take Profit Hit"
+            : "Stop-Out Liquidation (≤50% Margin)";
+        const pnlStr = `${closeData.realizedPnl >= 0 ? "+" : ""}$${closeData.realizedPnl.toFixed(2)}`;
+        nextNotification = {
+          id: `close_${positionId}_${Date.now()}`,
+          kind: closeData.closedReason,
+          text: `${label}: Position #${targetPos.orderId || positionId} (${targetPos.symbol}) closed @ $${closeData.closePrice.toLocaleString("en-US", { minimumFractionDigits: 2 })} | Realized: ${pnlStr}`,
+        };
+      }
+
       return {
         openPositions: remainingOpen,
         closedPositions: updatedClosed,
+        liveNotification: nextNotification,
         account: {
           ...state.account,
           balance: closeData.newBalance,
@@ -503,4 +678,6 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       };
     });
   },
+
+  clearLiveNotification: () => set({ liveNotification: null }),
 }));

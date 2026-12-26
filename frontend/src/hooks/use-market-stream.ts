@@ -12,6 +12,7 @@
  * - Fully cleans up active socket, heartbeat interval, and reconnect timer on unmount.
  */
 import { useEffect, useRef, useCallback } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { useMarketStore, Tick, OHLCCandle } from "@/store/market-store";
 import { WS_BASE_URL } from "@/lib/api";
 
@@ -21,6 +22,7 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
 const MAX_BACKOFF_MS = 5_000;
 
 export function useMarketStream() {
+  const { isSignedIn, getToken } = useAuth();
   const setTick = useMarketStore((s) => s.setTick);
   const setHistoricalCandles = useMarketStore((s) => s.setHistoricalCandles);
   const upsertCandle = useMarketStore((s) => s.upsertCandle);
@@ -33,6 +35,19 @@ export function useMarketStream() {
   const retryCountRef = useRef<number>(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
+
+  const authenticateSocket = useCallback(async (ws: WebSocket) => {
+    try {
+      const token = await getTokenRef.current();
+      if (token && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ action: "auth", token }));
+      }
+    } catch {
+      // Non-fatal: public market stream still operates
+    }
+  }, []);
 
   const cleanup = useCallback(() => {
     if (pingRef.current) {
@@ -99,6 +114,9 @@ export function useMarketStream() {
       // Subscribe to all platform symbols
       ws.send(JSON.stringify({ action: "subscribe", symbols: ACTIVE_SYMBOLS }));
 
+      // Authenticate private user channel for real-time SL/TP & Limit Order pushes
+      void authenticateSocket(ws);
+
       // Heartbeat ping
       pingRef.current = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -131,6 +149,24 @@ export function useMarketStream() {
           data.candle as OHLCCandle,
           (data.is_closed as boolean) ?? false
         );
+      } else if (msgType === "position_closed") {
+        useMarketStore.getState().closePositionLocally(
+          Number(data.position_id),
+          {
+            closePrice: Number(data.close_price),
+            realizedPnl: Number(data.realized_pnl),
+            marginReleased: Number(data.margin_released ?? 0),
+            newBalance: Number(data.new_balance),
+            newEquity: Number(data.new_equity),
+            newUsedMargin: Number(data.new_used_margin),
+            newFreeMargin: Number(data.new_free_margin),
+            closedAt: (data.closed_at as string) || new Date().toISOString(),
+            closedReason: data.closed_reason as string | undefined,
+          },
+          true
+        );
+      } else if (msgType === "order_filled") {
+        useMarketStore.getState().handleLimitOrderFilledEvent(data as any);
       } else if (msgType === "subscribed") {
         // Ingest initial snapshots immediately
         if (Array.isArray(data.snapshots)) {
@@ -162,7 +198,13 @@ export function useMarketStream() {
       }
       scheduleReconnect();
     };
-  }, [cleanup, setTick, setHistoricalCandles, upsertCandle, setWsStatus, setWsLatency]);
+  }, [cleanup, authenticateSocket, setTick, setHistoricalCandles, upsertCandle, setWsStatus, setWsLatency]);
+
+  useEffect(() => {
+    if (isSignedIn && wsRef.current?.readyState === WebSocket.OPEN) {
+      void authenticateSocket(wsRef.current);
+    }
+  }, [isSignedIn, authenticateSocket]);
 
   useEffect(() => {
     unmountedRef.current = false;
