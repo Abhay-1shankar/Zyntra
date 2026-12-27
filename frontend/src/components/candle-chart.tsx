@@ -27,20 +27,24 @@ import {
   IPriceLine,
   LineStyle,
   CandlestickSeries,
+  HistogramSeries,
   ColorType,
   CrosshairMode,
   CandlestickData,
+  HistogramData,
   Time,
 } from "lightweight-charts";
 import { useMarketStore, OrderItem, PositionItem } from "@/store/market-store";
 import { API_BASE_URL } from "@/lib/api";
 
 export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1D";
+export type ChartDataSource = "loading" | "binance" | "simulated" | "fallback";
 
 interface CandleChartProps {
   symbol: string;
   timeframe?: Timeframe;
   height?: number;
+  onDataSourceChange?: (source: ChartDataSource) => void;
 }
 
 const TIMEFRAME_SECONDS: Record<string, number> = {
@@ -110,36 +114,36 @@ function buildChartOptions(height: number) {
     width: 0,
     height,
     layout: {
-      background: { type: ColorType.Solid, color: "#0B0B0C" },
+      background: { type: ColorType.Solid, color: "#09090B" },
       textColor: "#71717A",
-      fontFamily: "var(--font-sans), -apple-system, sans-serif",
+      fontFamily: "var(--font-mono), monospace",
       fontSize: 11,
     },
     grid: {
-      vertLines: { color: "#161619", style: 1 },
-      horzLines: { color: "#161619", style: 1 },
+      vertLines: { color: "#141418", style: 1 },
+      horzLines: { color: "#141418", style: 1 },
     },
     crosshair: {
       mode: CrosshairMode.Normal,
       vertLine: {
-        color: "#2E2E33",
+        color: "#2E2E35",
         width: 1 as const,
         style: 2, // Dashed
-        labelBackgroundColor: "#1C1C1F",
+        labelBackgroundColor: "#18181B",
       },
       horzLine: {
-        color: "#2E2E33",
+        color: "#2E2E35",
         width: 1 as const,
         style: 2, // Dashed
-        labelBackgroundColor: "#1C1C1F",
+        labelBackgroundColor: "#18181B",
       },
     },
     rightPriceScale: {
       borderColor: "#222226",
       textColor: "#A1A1AA",
       scaleMargins: {
-        top: 0.1,
-        bottom: 0.1,
+        top: 0.08,
+        bottom: 0.22,
       },
     },
     timeScale: {
@@ -147,6 +151,8 @@ function buildChartOptions(height: number) {
       timeVisible: true,
       secondsVisible: false,
       fixLeftEdge: true,
+      barSpacing: 8,
+      rightOffset: 8,
     },
   };
 }
@@ -165,18 +171,26 @@ export function CandleChart({
   symbol,
   timeframe = "1m",
   height = 520,
+  onDataSourceChange,
 }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const onDataSourceChangeRef = useRef(onDataSourceChange);
   const currentBarRef = useRef<{
     time: number;
     open: number;
     high: number;
     low: number;
     close: number;
+    volume: number;
   } | null>(null);
+
+  useEffect(() => {
+    onDataSourceChangeRef.current = onDataSourceChange;
+  }, [onDataSourceChange]);
 
   // 1. Mount lightweight-charts v5 canvas instance
   useEffect(() => {
@@ -189,14 +203,35 @@ export function CandleChart({
     const series = chart.addSeries(CandlestickSeries, buildCandleSeriesOptions());
     seriesRef.current = series;
 
+    // Subtle bottom volume histogram series
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+    volumeSeriesRef.current = volumeSeries;
+
     if (containerRef.current.clientWidth > 0) {
-      chart.applyOptions({ width: Math.floor(containerRef.current.clientWidth) });
+      chart.applyOptions({
+        width: Math.floor(containerRef.current.clientWidth),
+        height:
+          containerRef.current.clientHeight > 0
+            ? Math.floor(containerRef.current.clientHeight)
+            : height,
+      });
     }
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry && chartRef.current && entry.contentRect.width > 0) {
-        chartRef.current.applyOptions({ width: Math.floor(entry.contentRect.width) });
+        chartRef.current.applyOptions({
+          width: Math.floor(entry.contentRect.width),
+          ...(entry.contentRect.height > 0
+            ? { height: Math.floor(entry.contentRect.height) }
+            : {}),
+        });
       }
     });
     ro.observe(containerRef.current);
@@ -207,6 +242,7 @@ export function CandleChart({
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      volumeSeriesRef.current = null;
       currentBarRef.current = null;
     };
   }, [height]);
@@ -303,75 +339,135 @@ export function CandleChart({
     let prevOrders = initialState.orders;
     syncPositionPriceLines(prevOpenPositions, prevOrders);
 
-    // 1. Immediately seed 150 clean deterministic OHLC candles synchronously on mount
-    const initialCandles = generateFallbackCandles(cleanSym, timeframe, 150);
-    initialCandles.sort((a, b) => Number(a.time) - Number(b.time));
-    if (seriesRef.current && initialCandles.length > 0) {
-      seriesRef.current.setData(initialCandles);
-      chartRef.current?.timeScale().fitContent();
-
-      const last = initialCandles[initialCandles.length - 1];
-      currentBarRef.current = {
-        time: Number(last.time),
-        open: last.open,
-        high: last.high,
-        low: last.low,
-        close: last.close,
-      };
+    // Clear previous symbol/timeframe series cleanly so synthetic bars never mix with live ticks
+    let allowLiveTicks = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    currentBarRef.current = null;
+    if (seriesRef.current) {
+      seriesRef.current.setData([]);
     }
+    if (volumeSeriesRef.current) {
+      volumeSeriesRef.current.setData([]);
+    }
+    onDataSourceChangeRef.current?.("loading");
+
+    const isBinanceLivePair = cleanSym === "BTCUSD" || cleanSym === "ETHUSD";
 
     async function loadHistoricalKlines() {
       const proxyUrl = `${API_BASE_URL}/api/v1/market/klines?symbol=${cleanSym}&interval=${timeframe}&limit=200`;
 
-      // Step A: Fetch via FastAPI proxy endpoint (backed by FastAPI's 1.5s upstream timeout)
       try {
-        const res = await fetch(proxyUrl);
+        const res = await fetch(proxyUrl, { cache: "no-store" });
         if (res.ok) {
           const raw = await res.json();
-          if (Array.isArray(raw) && raw.length > 0 && !aborted && seriesRef.current) {
-            const serverCandles: CandlestickData<Time>[] = raw.map(
-              (k: { time: number; open: number; high: number; low: number; close: number }) => ({
-                time: Number(k.time) as Time,
-                open: Number(k.open),
-                high: Number(k.high),
-                low: Number(k.low),
-                close: Number(k.close),
-              })
-            );
+          const headerSource = res.headers.get("X-Data-Source");
+          const resolvedSource: ChartDataSource =
+            headerSource === "binance"
+              ? "binance"
+              : headerSource === "simulated"
+              ? "simulated"
+              : headerSource === "fallback"
+              ? "fallback"
+              : isBinanceLivePair
+              ? "binance"
+              : "simulated";
 
-            // Chronological sort and time de-duplication
-            serverCandles.sort((a, b) => Number(a.time) - Number(b.time));
-            const deduplicated: CandlestickData<Time>[] = [];
+          if (Array.isArray(raw) && raw.length > 0 && !aborted && seriesRef.current) {
+            interface RawKline {
+              time: number;
+              open: number;
+              high: number;
+              low: number;
+              close: number;
+              volume?: number;
+            }
+            const sorted = [...(raw as RawKline[])].sort(
+              (a, b) => Number(a.time) - Number(b.time)
+            );
+            const deduplicatedCandles: CandlestickData<Time>[] = [];
+            const deduplicatedVolumes: HistogramData<Time>[] = [];
             const seenTimes = new Set<number>();
-            for (const c of serverCandles) {
-              const t = Number(c.time);
-              if (!seenTimes.has(t)) {
-                seenTimes.add(t);
-                deduplicated.push(c);
-              }
+
+            let lastKline: {
+              time: number;
+              open: number;
+              high: number;
+              low: number;
+              close: number;
+              volume: number;
+            } | null = null;
+            for (const k of sorted) {
+              const t = Number(k.time);
+              if (seenTimes.has(t)) continue;
+              seenTimes.add(t);
+
+              const open = Number(k.open);
+              const high = Number(k.high);
+              const low = Number(k.low);
+              const close = Number(k.close);
+              const volume = Number(k.volume ?? 0);
+
+              deduplicatedCandles.push({ time: t as Time, open, high, low, close });
+              deduplicatedVolumes.push({
+                time: t as Time,
+                value: volume,
+                color:
+                  close >= open
+                    ? "rgba(14, 203, 129, 0.28)"
+                    : "rgba(246, 70, 93, 0.28)",
+              });
+              lastKline = { time: t, open, high, low, close, volume };
             }
 
-            if (deduplicated.length > 0) {
-              seriesRef.current.setData(deduplicated);
-              chartRef.current?.timeScale().fitContent();
+            if (deduplicatedCandles.length > 0 && lastKline) {
+              seriesRef.current.setData(deduplicatedCandles);
+              volumeSeriesRef.current?.setData(deduplicatedVolumes);
+              chartRef.current?.timeScale().scrollToRealTime();
 
-              const last = deduplicated[deduplicated.length - 1];
-              currentBarRef.current = {
-                time: Number(last.time),
-                open: last.open,
-                high: last.high,
-                low: last.low,
-                close: last.close,
-              };
+              currentBarRef.current = lastKline;
+              // Never silently mix live WebSocket ticks onto fallback candles
+              allowLiveTicks = resolvedSource === "binance" || resolvedSource === "simulated";
+              onDataSourceChangeRef.current?.(resolvedSource);
+
+              if (resolvedSource === "fallback" && !aborted) {
+                retryTimer = setTimeout(() => {
+                  if (!aborted) void loadHistoricalKlines();
+                }, 5000);
+              }
+              return;
             }
           }
         }
       } catch {
-        // Silently keep the synchronously seeded fallback candles — zero console.error calls
+        // Handled cleanly below without noisy Next.js error overlays
       }
+
+      if (aborted || !seriesRef.current) return;
+
+      // Offline fallback: render self-contained fallback bars and pause live tick mixing
+      const fallbackCandles = generateFallbackCandles(cleanSym, timeframe, 150);
+      fallbackCandles.sort((a, b) => Number(a.time) - Number(b.time));
+      seriesRef.current.setData(fallbackCandles);
+      volumeSeriesRef.current?.setData(
+        fallbackCandles.map((c) => ({
+          time: c.time,
+          value: 0,
+          color:
+            c.close >= c.open
+              ? "rgba(14, 203, 129, 0.28)"
+              : "rgba(246, 70, 93, 0.28)",
+        }))
+      );
+      chartRef.current?.timeScale().scrollToRealTime();
+      allowLiveTicks = false;
+      onDataSourceChangeRef.current?.("fallback");
+
+      retryTimer = setTimeout(() => {
+        if (!aborted) void loadHistoricalKlines();
+      }, 5000);
     }
 
-    loadHistoricalKlines();
+    void loadHistoricalKlines();
 
     // 3. Real-Time OHLC Tick Bucketing & Imperative Price-Line Sync
     const unsubscribe = useMarketStore.subscribe((state) => {
@@ -381,7 +477,7 @@ export function CandleChart({
         syncPositionPriceLines(prevOpenPositions, prevOrders);
       }
 
-      if (!seriesRef.current) return;
+      if (!seriesRef.current || !allowLiveTicks) return;
 
       const tick = state.ticks[cleanSym];
       if (!tick) return;
@@ -389,9 +485,9 @@ export function CandleChart({
       const tickPrice = tick.mid || tick.bid;
       if (!tickPrice) return;
 
-      const nowSec = tick.timestamp
-        ? Math.floor(tick.timestamp)
-        : Math.floor(Date.now() / 1000);
+      // Normalize millisecond or second timestamps into interval-aligned Unix seconds
+      const rawTs = tick.timestamp ? Number(tick.timestamp) : Date.now();
+      const nowSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
       const bucketTime = Math.floor(nowSec / intervalSec) * intervalSec;
 
       if (!currentBarRef.current) {
@@ -401,6 +497,7 @@ export function CandleChart({
           high: tickPrice,
           low: tickPrice,
           close: tickPrice,
+          volume: 0,
         };
         try {
           seriesRef.current.update({
@@ -430,6 +527,14 @@ export function CandleChart({
             low: bar.low,
             close: bar.close,
           });
+          volumeSeriesRef.current?.update({
+            time: bucketTime as Time,
+            value: bar.volume,
+            color:
+              bar.close >= bar.open
+                ? "rgba(14, 203, 129, 0.28)"
+                : "rgba(246, 70, 93, 0.28)",
+          });
         } catch {}
       } else if (bucketTime > bar.time) {
         // Start a brand-new candle only when crossing into the new interval window
@@ -440,6 +545,7 @@ export function CandleChart({
           high: Math.max(prevClose, tickPrice),
           low: Math.min(prevClose, tickPrice),
           close: tickPrice,
+          volume: 0,
         };
 
         try {
@@ -450,12 +556,23 @@ export function CandleChart({
             low: currentBarRef.current.low,
             close: currentBarRef.current.close,
           });
+          volumeSeriesRef.current?.update({
+            time: bucketTime as Time,
+            value: 0,
+            color:
+              currentBarRef.current.close >= currentBarRef.current.open
+                ? "rgba(14, 203, 129, 0.28)"
+                : "rgba(246, 70, 93, 0.28)",
+          });
         } catch {}
       }
     });
 
     return () => {
       aborted = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+      }
       unsubscribe();
       syncPositionPriceLines([], []);
     };
@@ -464,7 +581,7 @@ export function CandleChart({
   return (
     <div
       ref={containerRef}
-      className="h-[520px] w-full relative bg-[#0B0B0C]"
+      className="h-full min-h-[380px] w-full relative bg-[#09090B]"
       aria-label={`${symbol} ${timeframe} real-time candlestick chart`}
     />
   );

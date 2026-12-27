@@ -1,84 +1,48 @@
 "use client";
 
 /**
- * Zyntra Pro Terminal — Institutional Multi-Asset Trading Platform.
+ * Zyntra Trading Desk — Institutional Multi-Asset Paper Terminal.
  *
- * Inspired by Exness Web Terminal and TradingView:
- * - High-density workspace with crisp 1px borders (#222226) and flat charcoal surfaces (#121214).
- * - Multi-Tab Bottom Dock: Live Open Positions (with floating PnL & Close action), Trade History, Orders.
- * - Strict typography discipline: Newsreader serif for titles, Geist Sans for UI, Geist Mono for numbers.
- * - Live PnL formulas:
- *     Long:  (Current Bid - Entry Price) * Lots * Multiplier
- *     Short: (Entry Price - Current Ask) * Lots * Multiplier
+ * Uses the unified Zyntra dark design tokens (#09090B canvas, #111113 panels,
+ * #18181B hover, #222226 1px hairlines, #FCD535 gold, #0ECB81 buy, #F6465D sell,
+ * Plus Jakarta Sans UI + JetBrains Mono tabular-nums figures).
  */
 import * as React from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
-import { useUser, UserButton, useAuth } from "@clerk/nextjs";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { SignOutButton, UserButton, useAuth } from "@clerk/nextjs";
 import { useMarketStream } from "@/hooks/use-market-stream";
 import { useBackendHealth } from "@/hooks/use-backend-health";
 import { useMarketStore, PositionItem } from "@/store/market-store";
 import { API_BASE_URL } from "@/lib/api";
-import {
-  ArrowUpRight,
-  ArrowDownRight,
-  Activity,
-  Layers,
-  ShieldCheck,
-  TrendingUp,
-  CheckCircle2,
-  XCircle,
-  AlertCircle,
-  Wallet,
-  SlidersHorizontal,
-} from "lucide-react";
+import type { ChartDataSource, Timeframe } from "@/components/candle-chart";
+import { AlertCircle, CheckCircle2, X } from "lucide-react";
+import { motion } from "motion/react";
 
-// Dynamic import for Lightweight Charts (CSR-only canvas rendering with dark placeholder)
-const CandleChart = dynamic(
-  () => import("@/components/candle-chart"),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="w-full h-[520px] bg-[#0B0B0C] rounded-none flex flex-col items-center justify-center gap-3 text-[#71717A]">
-        <div className="w-9 h-9 rounded-none bg-[#1C1C1F] border border-[#222226] flex items-center justify-center">
-          <Activity className="w-4 h-4 text-[#0ECB81] animate-spin" />
-        </div>
-        <span className="text-xs font-sans tracking-wide uppercase text-[#71717A]">
-          Initializing Candlestick Feed...
-        </span>
-      </div>
-    ),
-  }
-);
+const CandleChart = dynamic(() => import("@/components/candle-chart"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-full min-h-[380px] w-full bg-[#09090B] flex items-center justify-center">
+      <span className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+        Initializing Chart...
+      </span>
+    </div>
+  ),
+});
 
-const ACTIVE_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "US500"];
+const ACTIVE_SYMBOLS = ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "US500"] as const;
 
-const SYMBOL_LABELS: Record<string, { name: string; subtitle: string; tag: string }> = {
-  BTCUSD: { name: "BTC / USD", subtitle: "Bitcoin Spot", tag: "Binance L2" },
-  ETHUSD: { name: "ETH / USD", subtitle: "Ethereum Spot", tag: "Binance L2" },
-  XAUUSD: { name: "XAU / USD", subtitle: "Gold Spot", tag: "Simulated" },
-  EURUSD: { name: "EUR / USD", subtitle: "Euro / US Dollar", tag: "Simulated" },
-  US500: { name: "US500", subtitle: "S&P 500 Index", tag: "Simulated" },
+const SYMBOL_META: Record<
+  string,
+  { label: string; name: string; digits: number; sourceLabel: string }
+> = {
+  BTCUSD: { label: "BTC/USD", name: "Bitcoin Spot", digits: 2, sourceLabel: "Binance" },
+  ETHUSD: { label: "ETH/USD", name: "Ethereum Spot", digits: 2, sourceLabel: "Binance" },
+  XAUUSD: { label: "XAU/USD", name: "Gold Spot", digits: 2, sourceLabel: "Simulated" },
+  EURUSD: { label: "EUR/USD", name: "Euro / US Dollar", digits: 5, sourceLabel: "Simulated" },
+  US500: { label: "US500", name: "S&P 500 Index", digits: 2, sourceLabel: "Simulated" },
 };
-
-function SymbolParamWatcher() {
-  const searchParams = useSearchParams();
-  const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
-
-  React.useEffect(() => {
-    const symbol = searchParams.get("symbol") || "BTCUSD";
-    const upper = symbol.toUpperCase();
-    if (ACTIVE_SYMBOLS.includes(upper)) {
-      setActiveSymbol(upper);
-    } else {
-      setActiveSymbol("BTCUSD");
-    }
-  }, [searchParams, setActiveSymbol]);
-
-  return null;
-}
 
 const CONTRACT_MULTIPLIERS: Record<string, number> = {
   BTCUSD: 1.0,
@@ -92,148 +56,273 @@ function getMultiplier(symbol: string): number {
   return CONTRACT_MULTIPLIERS[symbol.toUpperCase()] || 1.0;
 }
 
-function StreamStatusPill() {
-  const status = useMarketStore((s) => s.wsStatus);
-  const latency = useMarketStore((s) => s.wsLatency);
-
-  if (status === "connected") {
-    return (
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#1C1C1F] border border-[#222226] text-xs text-[#0ECB81]">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81] animate-pulse" />
-        <span className="font-sans font-medium text-[11px]">Live</span>
-        {latency !== null && (
-          <span className="font-mono tabular-nums text-[11px] text-[#71717A] pl-1.5 border-l border-[#222226]">
-            {latency}ms
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  if (status === "connecting") {
-    return (
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#1C1C1F] border border-[#222226] text-xs text-[#FCD535]">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#FCD535] animate-pulse" />
-        <span className="font-sans font-medium text-[11px]">Connecting...</span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#1C1C1F] border border-[#222226] text-xs text-[#F6465D]">
-      <span className="w-1.5 h-1.5 rounded-full bg-[#F6465D]" />
-      <span className="font-sans font-medium text-[11px]">Offline</span>
-    </div>
-  );
+function formatPrice(value: number, symbol: string): string {
+  const digits = SYMBOL_META[symbol.toUpperCase()]?.digits ?? 2;
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
 }
 
-function MarketWatchItem({ symbol }: { symbol: string }) {
-  const router = useRouter();
-  const tick = useMarketStore((s) => s.ticks[symbol]);
-  const activeSymbol = useMarketStore((s) => s.activeSymbol);
+function SymbolParamWatcher() {
+  const searchParams = useSearchParams();
   const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
-  const isActive = activeSymbol === symbol;
-  const meta = SYMBOL_LABELS[symbol] || { name: symbol, subtitle: "Crypto", tag: "Live" };
 
-  return (
-    <button
-      onClick={() => {
-        setActiveSymbol(symbol);
-        router.replace(`/terminal?symbol=${symbol}`, { scroll: false });
-      }}
-      className={`w-full text-left p-3 rounded-none border transition-colors cursor-pointer ${
-        isActive
-          ? "bg-[#1C1C1F] border-l-2 border-l-[#FCD535] border-t-transparent border-r-transparent border-b-transparent"
-          : "bg-[#0B0B0C] border-transparent hover:bg-[#1C1C1F]"
-      }`}
-    >
-      <div className="flex items-center justify-between mb-1.5">
-        <div className="flex items-center gap-2">
-          <span className={`text-xs font-semibold font-sans ${isActive ? "text-[#FFFFFF]" : "text-[#A1A1AA]"}`}>
-            {meta.name}
-          </span>
-          <span className="text-[10px] text-[#71717A] font-sans uppercase">
-            {meta.subtitle}
-          </span>
-        </div>
-        <span className="text-[10px] font-sans font-medium px-1 py-0.5 rounded-none bg-[#1C1C1F] border border-[#222226] text-[#71717A]">
-          {meta.tag}
-        </span>
-      </div>
+  React.useEffect(() => {
+    const raw = (searchParams.get("symbol") || "BTCUSD").toUpperCase();
+    const valid = (ACTIVE_SYMBOLS as readonly string[]).includes(raw) ? raw : "BTCUSD";
+    setActiveSymbol(valid);
+  }, [searchParams, setActiveSymbol]);
 
-      <div className="flex items-baseline justify-between pt-1.5 border-t border-[#222226]">
-        <div className="text-sm font-semibold text-[#F4F4F5] font-mono tabular-nums">
-          {tick ? `$${tick.bid.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
-        </div>
-        <div className="text-[11px] font-sans text-[#71717A]">
-          Spr: <span className="font-mono tabular-nums text-[#0ECB81] font-medium">{tick ? tick.spread.toFixed(2) : "—"}</span>
-        </div>
-      </div>
-    </button>
-  );
+  return null;
 }
 
-function TerminalHeaderTicker() {
-  const activeSymbol = useMarketStore((s) => s.activeSymbol);
-  const tick = useMarketStore((s) => s.ticks[activeSymbol]);
-  const meta = SYMBOL_LABELS[activeSymbol] || { name: activeSymbol, subtitle: "Spot", tag: "Live" };
+function RiskEditModal({
+  position,
+  onClose,
+}: {
+  position: PositionItem;
+  onClose: () => void;
+}) {
+  const { getToken } = useAuth();
+  const updatePositionRiskLocally = useMarketStore((s) => s.updatePositionRiskLocally);
+  const [stopLoss, setStopLoss] = React.useState<string>(
+    position.stopLoss !== undefined && position.stopLoss !== null
+      ? String(position.stopLoss)
+      : ""
+  );
+  const [takeProfit, setTakeProfit] = React.useState<string>(
+    position.takeProfit !== undefined && position.takeProfit !== null
+      ? String(position.takeProfit)
+      : ""
+  );
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const slNum = stopLoss.trim() !== "" ? parseFloat(stopLoss) : null;
+  const tpNum = takeProfit.trim() !== "" ? parseFloat(takeProfit) : null;
+  const mult = getMultiplier(position.symbol);
+
+  let slInvalid = false;
+  let tpInvalid = false;
+  if (slNum !== null && !isNaN(slNum)) {
+    if (position.side === "buy" && slNum >= position.entryPrice) slInvalid = true;
+    if (position.side === "sell" && slNum <= position.entryPrice) slInvalid = true;
+  }
+  if (tpNum !== null && !isNaN(tpNum)) {
+    if (position.side === "buy" && tpNum <= position.entryPrice) tpInvalid = true;
+    if (position.side === "sell" && tpNum >= position.entryPrice) tpInvalid = true;
+  }
+
+  const handleSave = async () => {
+    setError(null);
+    if (slInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Stop Loss must be below entry ($${formatPrice(position.entryPrice, position.symbol)})`
+          : `Stop Loss must be above entry ($${formatPrice(position.entryPrice, position.symbol)})`
+      );
+      return;
+    }
+    if (tpInvalid) {
+      setError(
+        position.side === "buy"
+          ? `Take Profit must be above entry ($${formatPrice(position.entryPrice, position.symbol)})`
+          : `Take Profit must be below entry ($${formatPrice(position.entryPrice, position.symbol)})`
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const token = await getToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE_URL}/api/v1/positions/${position.id}/risk`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          stop_loss: slNum !== null && !isNaN(slNum) ? slNum : null,
+          take_profit: tpNum !== null && !isNaN(tpNum) ? tpNum : null,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData.detail || `Failed to update risk (${res.status})`);
+      } else {
+        const updated = await res.json();
+        updatePositionRiskLocally(position.id, {
+          stopLoss:
+            updated.stop_loss !== null && updated.stop_loss !== undefined
+              ? updated.stop_loss
+              : undefined,
+          takeProfit:
+            updated.take_profit !== null && updated.take_profit !== undefined
+              ? updated.take_profit
+              : undefined,
+        });
+        onClose();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error updating position risk");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <div className="flex items-center justify-between gap-6 flex-wrap">
-      <div className="flex items-center gap-3">
-        <div className="w-8 h-8 rounded-none bg-[#1C1C1F] border border-[#222226] flex items-center justify-center font-bold text-[#FCD535] text-xs font-sans">
-          {activeSymbol.slice(0, 3)}
-        </div>
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="font-serif font-bold text-base text-[#FFFFFF] tracking-tight">{meta.name}</h1>
-            <span className="text-[10px] font-sans font-medium px-1.5 py-0.5 rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
-              {meta.tag}
-            </span>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/80 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-xl border border-[#222226] bg-[#111113] p-5 flex flex-col gap-4">
+        <div className="flex items-center justify-between pb-3 border-b border-[#222226]">
+          <div>
+            <h3 className="text-sm font-semibold text-white tracking-tight">
+              Modify Risk Parameters
+            </h3>
+            <p className="font-mono text-[11px] text-[#71717A] tabular-nums">
+              #{position.orderId || position.id} · {position.symbol} ·{" "}
+              <span className={position.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"}>
+                {position.side.toUpperCase()} {position.lots.toFixed(2)}
+              </span>{" "}
+              @ ${formatPrice(position.entryPrice, position.symbol)}
+            </p>
           </div>
-          <p className="text-xs text-[#71717A] font-sans">
-            {meta.subtitle} · Institutional Paper Contract · 1:500 Leverage
-          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-[#71717A] hover:text-white transition-colors cursor-pointer"
+            aria-label="Close modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {error && (
+          <div className="rounded-lg border border-[#F6465D]/30 bg-[#F6465D]/10 px-3 py-2 text-xs text-[#F6465D] flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="modal-sl" className="font-medium text-[#A1A1AA]">
+              Stop Loss
+            </label>
+            {stopLoss && (
+              <button
+                type="button"
+                onClick={() => setStopLoss("")}
+                className="font-mono text-[11px] text-[#71717A] hover:text-[#F6465D] cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <input
+            id="modal-sl"
+            type="number"
+            step="0.10"
+            value={stopLoss}
+            onChange={(e) => setStopLoss(e.target.value)}
+            placeholder={
+              position.side === "buy"
+                ? `< ${formatPrice(position.entryPrice, position.symbol)}`
+                : `> ${formatPrice(position.entryPrice, position.symbol)}`
+            }
+            className={`h-9 w-full rounded-lg bg-[#09090B] border ${
+              slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#FCD535]"
+            } px-3 text-sm text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[11px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Below entry price" : "Above entry price"}</span>
+            {slNum !== null && !isNaN(slNum) && (
+              <span className={`font-mono tabular-nums ${slInvalid ? "text-[#F6465D]" : "text-[#A1A1AA]"}`}>
+                {slInvalid
+                  ? "Invalid trigger"
+                  : `Est. -$${Math.abs(
+                      (position.side === "buy"
+                        ? slNum - position.entryPrice
+                        : position.entryPrice - slNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="modal-tp" className="font-medium text-[#A1A1AA]">
+              Take Profit
+            </label>
+            {takeProfit && (
+              <button
+                type="button"
+                onClick={() => setTakeProfit("")}
+                className="font-mono text-[11px] text-[#71717A] hover:text-[#0ECB81] cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <input
+            id="modal-tp"
+            type="number"
+            step="0.10"
+            value={takeProfit}
+            onChange={(e) => setTakeProfit(e.target.value)}
+            placeholder={
+              position.side === "buy"
+                ? `> ${formatPrice(position.entryPrice, position.symbol)}`
+                : `< ${formatPrice(position.entryPrice, position.symbol)}`
+            }
+            className={`h-9 w-full rounded-lg bg-[#09090B] border ${
+              tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#FCD535]"
+            } px-3 text-sm text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors`}
+          />
+          <div className="flex justify-between text-[11px] text-[#71717A]">
+            <span>{position.side === "buy" ? "Above entry price" : "Below entry price"}</span>
+            {tpNum !== null && !isNaN(tpNum) && (
+              <span className={`font-mono tabular-nums ${tpInvalid ? "text-[#F6465D]" : "text-[#A1A1AA]"}`}>
+                {tpInvalid
+                  ? "Invalid trigger"
+                  : `Est. +$${Math.abs(
+                      (position.side === "buy"
+                        ? tpNum - position.entryPrice
+                        : position.entryPrice - tpNum) *
+                        position.lots *
+                        mult
+                    ).toFixed(2)}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#222226]">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            onClick={onClose}
+            className="rounded-lg border border-[#222226] bg-[#18181B] px-3.5 py-2 text-xs font-medium text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
+          >
+            Cancel
+          </motion.button>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            disabled={saving || slInvalid || tpInvalid}
+            onClick={handleSave}
+            className="rounded-lg bg-[#FCD535] hover:bg-[#E5BE2B] px-4 py-2 text-xs font-semibold text-[#09090B] transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? "Saving..." : "Save Risk"}
+          </motion.button>
         </div>
       </div>
-
-      {tick && (
-        <div className="flex items-center gap-5 text-xs">
-          <div className="flex flex-col">
-            <span className="text-[10px] uppercase font-sans text-[#71717A] font-medium">Last Price</span>
-            <span className="text-lg font-bold text-[#F4F4F5] font-mono tabular-nums">
-              ${tick.mid.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-
-          <div className="h-7 w-px bg-[#222226] hidden sm:block" />
-
-          <div className="flex flex-col">
-            <span className="text-[10px] uppercase font-sans text-[#71717A] font-medium">Spread</span>
-            <span className="text-sm font-semibold text-[#0ECB81] font-mono tabular-nums">
-              ${tick.spread.toFixed(2)}
-            </span>
-          </div>
-
-          <div className="h-7 w-px bg-[#222226] hidden md:block" />
-
-          <div className="hidden md:flex flex-col">
-            <span className="text-[10px] uppercase font-sans text-[#71717A] font-medium">Best Bid</span>
-            <span className="text-sm font-semibold text-[#F6465D] font-mono tabular-nums">
-              ${tick.bid.toFixed(2)}
-            </span>
-          </div>
-
-          <div className="h-7 w-px bg-[#222226] hidden md:block" />
-
-          <div className="hidden md:flex flex-col">
-            <span className="text-[10px] uppercase font-sans text-[#71717A] font-medium">Best Ask</span>
-            <span className="text-sm font-semibold text-[#0ECB81] font-mono tabular-nums">
-              ${tick.ask.toFixed(2)}
-            </span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -260,31 +349,24 @@ function OrderTicket() {
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successNotice, setSuccessNotice] = React.useState<string | null>(null);
 
-  const numericLots = parseFloat(lots) || 0.01;
-  const currentPrice = tick
-    ? tick.mid
-    : activeSymbol === "BTCUSD"
-    ? 69420.5
-    : 2510.5;
-
-  const displayBid = tick
-    ? `$${tick.bid.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : "—";
-  const displayAsk = tick
-    ? `$${tick.ask.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : "—";
+  const numericLots = parseFloat(lots) || 0;
+  const fallbackMid = activeSymbol === "BTCUSD" ? 69420.5 : 2510.5;
+  const currentPrice = tick ? tick.mid : fallbackMid;
 
   const mult = getMultiplier(activeSymbol);
-  const effectivePrice = orderType === "limit" && parseFloat(limitPrice) > 0
-    ? parseFloat(limitPrice)
-    : tick
-    ? (selectedSide === "buy" ? tick.ask : tick.bid)
-    : currentPrice;
+  const effectivePrice =
+    orderType === "limit" && parseFloat(limitPrice) > 0
+      ? parseFloat(limitPrice)
+      : tick
+      ? selectedSide === "buy"
+        ? tick.ask
+        : tick.bid
+      : currentPrice;
   const estimatedMargin = (numericLots * effectivePrice * mult) / account.leverage;
+
   const slNum = enableSL && stopLoss.trim() !== "" ? parseFloat(stopLoss) : undefined;
   const tpNum = enableTP && takeProfit.trim() !== "" ? parseFloat(takeProfit) : undefined;
 
-  // Real-time boundary validation
   let slInvalid = false;
   let slEstLoss: number | null = null;
   if (slNum !== undefined && !isNaN(slNum)) {
@@ -309,14 +391,22 @@ function OrderTicket() {
     }
   }
 
+  const handlePercentagePreset = (pct: number) => {
+    if (effectivePrice <= 0 || account.freeMargin <= 0) return;
+    const rawLots =
+      (account.freeMargin * account.leverage * pct) / (effectivePrice * mult);
+    const clamped = Math.min(100, Math.max(0.01, Math.floor(rawLots * 100) / 100));
+    setLots(clamped.toFixed(2));
+  };
+
   const handleExecute = async () => {
     setErrorMsg(null);
     setSuccessNotice(null);
+
     if (numericLots <= 0) {
       setErrorMsg("Please enter a valid volume.");
       return;
     }
-
     if (orderType === "limit" && (!limitPrice || parseFloat(limitPrice) <= 0)) {
       setErrorMsg("Please enter a valid limit price.");
       return;
@@ -330,8 +420,8 @@ function OrderTicket() {
       if (slInvalid) {
         setErrorMsg(
           selectedSide === "buy"
-            ? `Stop Loss for BUY ($${slNum.toFixed(2)}) must be strictly below execution price ($${effectivePrice.toFixed(2)}).`
-            : `Stop Loss for SELL ($${slNum.toFixed(2)}) must be strictly above execution price ($${effectivePrice.toFixed(2)}).`
+            ? `Stop Loss for BUY must be below $${formatPrice(effectivePrice, activeSymbol)}.`
+            : `Stop Loss for SELL must be above $${formatPrice(effectivePrice, activeSymbol)}.`
         );
         return;
       }
@@ -345,8 +435,8 @@ function OrderTicket() {
       if (tpInvalid) {
         setErrorMsg(
           selectedSide === "buy"
-            ? `Take Profit for BUY ($${tpNum.toFixed(2)}) must be strictly above execution price ($${effectivePrice.toFixed(2)}).`
-            : `Take Profit for SELL ($${tpNum.toFixed(2)}) must be strictly below execution price ($${effectivePrice.toFixed(2)}).`
+            ? `Take Profit for BUY must be above $${formatPrice(effectivePrice, activeSymbol)}.`
+            : `Take Profit for SELL must be below $${formatPrice(effectivePrice, activeSymbol)}.`
         );
         return;
       }
@@ -374,15 +464,9 @@ function OrderTicket() {
 
     try {
       const token = await getToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
 
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
-
-      // 5-second abort timeout to prevent stuck EXECUTING... state
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
 
@@ -406,7 +490,6 @@ function OrderTicket() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         const message = errData.detail || `Server returned code ${res.status}`;
-        console.error(`[OrderTicket] Order execution failed (${res.status}):`, errData);
         rejectOptimisticOrder(clientOrderId, message);
         setErrorMsg(message);
       } else {
@@ -415,45 +498,33 @@ function OrderTicket() {
         if ((serverData.status || "").toLowerCase() === "pending") {
           const reqPx = Number(serverData.requested_price ?? requestedPriceNum ?? 0);
           setSuccessNotice(
-            `Limit Order #${serverData.id} resting: ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} @ $${reqPx.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+            `Limit #${serverData.id} resting: ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} @ $${formatPrice(reqPx, activeSymbol)}`
           );
         } else {
           const fillPx = Number(serverData.fill_price ?? 0);
           setSuccessNotice(
-            `Filled ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} at $${fillPx.toLocaleString("en-US", { minimumFractionDigits: 2 })} (Order #${serverData.id})`
+            `Filled ${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol} @ $${formatPrice(fillPx, activeSymbol)}`
           );
         }
 
-        // Immediate state synchronization after mutation
         try {
           const [acctRes, posRes] = await Promise.all([
             fetch(`${API_BASE_URL}/api/v1/orders/account`, { headers }),
             fetch(`${API_BASE_URL}/api/v1/positions`, { headers }),
           ]);
-          if (acctRes.ok) {
-            const acct = await acctRes.json();
-            useMarketStore.getState().syncAccount(acct);
-          } else {
-            console.error(`[OrderTicket] Post-order account sync failed (${acctRes.status})`);
-          }
-          if (posRes.ok) {
-            const posData = await posRes.json();
-            useMarketStore.getState().setOpenPositions(posData);
-          } else {
-            console.error(`[OrderTicket] Post-order positions sync failed (${posRes.status})`);
-          }
+          if (acctRes.ok) useMarketStore.getState().syncAccount(await acctRes.json());
+          if (posRes.ok) useMarketStore.getState().setOpenPositions(await posRes.json());
         } catch (syncErr) {
-          console.error("[OrderTicket] Post-order background sync error:", syncErr);
+          console.error("[OrderTicket] Post-order sync error:", syncErr);
         }
       }
     } catch (err: unknown) {
       const message =
         err instanceof DOMException && err.name === "AbortError"
-          ? "Order execution timed out (5s). Please retry."
+          ? "Order execution timed out (5s)."
           : err instanceof Error
           ? err.message
           : "Network error executing order.";
-      console.error("Order execution error:", err);
       rejectOptimisticOrder(clientOrderId, message);
       setErrorMsg(message);
     } finally {
@@ -462,532 +533,328 @@ function OrderTicket() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-2.5 border-b border-[#222226]">
-        <div className="flex items-center gap-2">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[#FCD535]" />
-          <span className="font-serif font-bold text-xs uppercase tracking-wider text-[#FFFFFF]">
-            Quick Execution
+    <div className="flex flex-col h-full justify-between gap-4">
+      <div className="flex flex-col gap-4">
+        {/* Order Type Tabs + Leverage Indicator */}
+        <div className="flex items-center justify-between">
+          <div className="inline-flex items-center rounded-lg bg-[#09090B] border border-[#222226] p-0.5">
+            {(["market", "limit"] as const).map((type) => (
+              <motion.button
+                key={type}
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={{ duration: 0.12 }}
+                onClick={() => setOrderType(type)}
+                className={`relative px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors cursor-pointer ${
+                  orderType === type
+                    ? "text-white"
+                    : "text-[#71717A] hover:text-[#A1A1AA]"
+                }`}
+              >
+                {orderType === type && (
+                  <motion.span
+                    layoutId="order-type-pill"
+                    transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                    className="absolute inset-0 rounded-md bg-[#18181B]"
+                  />
+                )}
+                <span className="relative z-10">{type}</span>
+              </motion.button>
+            ))}
+          </div>
+          <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+            1:{account.leverage}
           </span>
         </div>
 
-        {/* Order Type Tabs */}
-        <div className="flex items-center p-0.5 rounded-none bg-[#0B0B0C] border border-[#222226]">
-          <button
-            onClick={() => setOrderType("market")}
-            className={`px-2.5 py-0.5 text-xs font-medium font-sans transition-colors cursor-pointer ${
-              orderType === "market"
-                ? "bg-[#1C1C1F] text-[#FFFFFF]"
-                : "text-[#71717A] hover:text-[#A1A1AA]"
+        {/* Buy / Sell Segmented Toggle */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[#09090B] border border-[#222226] p-1">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            onClick={() => setSelectedSide("sell")}
+            className={`relative flex flex-col items-start px-3 py-2 rounded-md transition-colors cursor-pointer ${
+              selectedSide === "sell"
+                ? "text-[#F6465D]"
+                : "text-[#A1A1AA] hover:text-white"
             }`}
           >
-            Market
-          </button>
-          <button
-            onClick={() => setOrderType("limit")}
-            className={`px-2.5 py-0.5 text-xs font-medium font-sans transition-colors cursor-pointer ${
-              orderType === "limit"
-                ? "bg-[#1C1C1F] text-[#FFFFFF]"
-                : "text-[#71717A] hover:text-[#A1A1AA]"
+            {selectedSide === "sell" && (
+              <motion.span
+                layoutId="order-side-pill"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                className="absolute inset-0 rounded-md border border-[#F6465D]/60 bg-[#18181B]"
+              />
+            )}
+            <span className="relative z-10 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              Sell · Bid
+            </span>
+            <span className="relative z-10 font-mono text-sm font-semibold tabular-nums mt-0.5">
+              {tick ? `$${formatPrice(tick.bid, activeSymbol)}` : "—"}
+            </span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            onClick={() => setSelectedSide("buy")}
+            className={`relative flex flex-col items-start px-3 py-2 rounded-md transition-colors cursor-pointer ${
+              selectedSide === "buy"
+                ? "text-[#0ECB81]"
+                : "text-[#A1A1AA] hover:text-white"
             }`}
           >
-            Limit
-          </button>
-        </div>
-      </div>
-
-      {/* Error alert banner */}
-      {errorMsg && (
-        <div className="p-2.5 rounded-none bg-[#F6465D]/10 border border-[#F6465D]/30 text-[#F6465D] text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span className="font-sans leading-tight">{errorMsg}</span>
-        </div>
-      )}
-
-      {/* Inline Success Confirmation Banner */}
-      {successNotice && (
-        <div className="p-2.5 rounded-none bg-[#0ECB81]/10 border border-[#0ECB81]/30 text-[#0ECB81] text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span className="font-sans leading-tight">{successNotice}</span>
-        </div>
-      )}
-
-      {/* Side-by-Side SELL & BUY Price Boxes */}
-      <div className="grid grid-cols-2 gap-2">
-        <div
-          onClick={() => setSelectedSide("sell")}
-          className={`p-2.5 rounded-none border transition-colors cursor-pointer flex flex-col gap-0.5 ${
-            selectedSide === "sell"
-              ? "border-[#F6465D] bg-[#F6465D]/10"
-              : "border-[#222226] bg-[#0B0B0C] hover:border-[#F6465D]/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-[#F6465D]">
-            <span className="flex items-center gap-1">
-              <ArrowDownRight className="w-3.5 h-3.5" /> SELL
+            {selectedSide === "buy" && (
+              <motion.span
+                layoutId="order-side-pill"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                className="absolute inset-0 rounded-md border border-[#0ECB81]/60 bg-[#18181B]"
+              />
+            )}
+            <span className="relative z-10 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              Buy · Ask
             </span>
-            <span className="text-[10px] text-[#71717A] font-sans uppercase">Bid</span>
-          </div>
-          <div className="text-base font-bold font-mono tabular-nums text-[#F6465D]">
-            {displayBid}
-          </div>
-        </div>
-
-        <div
-          onClick={() => setSelectedSide("buy")}
-          className={`p-2.5 rounded-none border transition-colors cursor-pointer flex flex-col gap-0.5 ${
-            selectedSide === "buy"
-              ? "border-[#0ECB81] bg-[#0ECB81]/10"
-              : "border-[#222226] bg-[#0B0B0C] hover:border-[#0ECB81]/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-[#0ECB81]">
-            <span className="flex items-center gap-1">
-              <ArrowUpRight className="w-3.5 h-3.5" /> BUY
+            <span className="relative z-10 font-mono text-sm font-semibold tabular-nums mt-0.5">
+              {tick ? `$${formatPrice(tick.ask, activeSymbol)}` : "—"}
             </span>
-            <span className="text-[10px] text-[#71717A] font-sans uppercase">Ask</span>
+          </motion.button>
+        </div>
+
+        {/* Notifications */}
+        {errorMsg && (
+          <div className="rounded-lg border border-[#F6465D]/30 bg-[#F6465D]/10 px-3 py-2 text-xs text-[#F6465D] flex items-start gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span className="leading-snug">{errorMsg}</span>
           </div>
-          <div className="text-base font-bold font-mono tabular-nums text-[#0ECB81]">
-            {displayAsk}
+        )}
+        {successNotice && (
+          <div className="rounded-lg border border-[#0ECB81]/30 bg-[#0ECB81]/10 px-3 py-2 text-xs text-[#0ECB81] flex items-start gap-2">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span className="leading-snug font-mono tabular-nums">{successNotice}</span>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Volume Input & Lot Presets */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex justify-between items-center text-xs">
-          <span className="text-[#71717A] font-medium text-xs">Volume (Lots)</span>
-          <span className="font-sans text-xs text-[#71717A] font-medium">1:500 Leverage</span>
-        </div>
-
-        <input
-          type="number"
-          step="0.01"
-          min="0.01"
-          max="100"
-          value={lots}
-          onChange={(e) => setLots(e.target.value)}
-          className="h-8.5 w-full bg-[#0B0B0C] border border-[#222226] focus:border-[#FCD535] rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-sm focus:outline-none transition-colors"
-          placeholder="0.10"
-        />
-
-        {/* Quick Lot Presets */}
-        <div className="grid grid-cols-4 gap-1 pt-0.5">
-          {["0.01", "0.05", "0.10", "0.50"].map((qty) => (
-            <button
-              key={qty}
-              onClick={() => setLots(qty)}
-              className={`py-1 text-center text-xs font-mono tabular-nums font-medium rounded-none border transition-colors cursor-pointer ${
-                lots === qty
-                  ? "bg-[#1C1C1F] text-[#FFFFFF] border-[#FCD535]/70"
-                  : "bg-[#0B0B0C] border-[#222226] text-[#71717A] hover:border-[#2E2E33] hover:text-[#F4F4F5]"
-              }`}
-            >
-              {qty}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Limit Price Input (if limit order type) */}
-      {orderType === "limit" && (
-        <div className="flex flex-col gap-1">
-          <div className="flex justify-between items-center text-xs">
-            <span className="text-[#71717A] font-medium text-xs">Limit Execution Price</span>
-            <span className="font-sans text-[11px] text-[#71717A]">
-              Ref: <span className="font-mono tabular-nums">${currentPrice.toFixed(2)}</span>
+        {/* Amount (Lots) + Percentage Pills */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="order-lots" className="text-[#A1A1AA] font-medium">
+              Amount (Lots)
+            </label>
+            <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+              Max 100.00
             </span>
           </div>
           <input
+            id="order-lots"
             type="number"
-            step="0.10"
-            value={limitPrice}
-            onChange={(e) => setLimitPrice(e.target.value)}
-            placeholder={currentPrice.toFixed(2)}
-            className="h-8.5 w-full bg-[#0B0B0C] border border-[#222226] focus:border-[#FCD535] rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-sm focus:outline-none transition-colors"
+            step="0.01"
+            min="0.01"
+            max="100"
+            value={lots}
+            onChange={(e) => setLots(e.target.value)}
+            placeholder="0.10"
+            className="h-9 w-full rounded-lg bg-[#09090B] border border-[#222226] focus:border-[#FCD535] px-3 text-sm text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors"
           />
-        </div>
-      )}
-
-      {/* Stop Loss & Take Profit (Bracket Risk Controls) */}
-      <div className="p-2.5 rounded-none bg-[#0B0B0C] border border-[#222226] flex flex-col gap-2.5 text-xs">
-        {/* SL Row */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={enableSL}
-                onChange={(e) => {
-                  setEnableSL(e.target.checked);
-                  if (e.target.checked && !stopLoss) {
-                    const defSL = selectedSide === "buy" ? effectivePrice * 0.99 : effectivePrice * 1.01;
-                    setStopLoss(defSL.toFixed(2));
-                  }
-                }}
-                className="w-3.5 h-3.5 accent-[#F6465D] bg-[#121214] border-[#222226] rounded-none cursor-pointer"
-              />
-              <span className="font-sans font-semibold text-[#F6465D] text-[11px] uppercase tracking-wider">
-                Stop Loss
-              </span>
-            </label>
-            {enableSL && slEstLoss !== null && (
-              <span className="font-mono tabular-nums text-[11px] text-[#F6465D] font-medium">
-                Est: -${Math.abs(slEstLoss).toFixed(2)}
-              </span>
-            )}
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              { label: "10%", pct: 0.1 },
+              { label: "25%", pct: 0.25 },
+              { label: "50%", pct: 0.5 },
+              { label: "Max", pct: 0.95 },
+            ].map((item) => (
+              <motion.button
+                key={item.label}
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={{ duration: 0.12 }}
+                onClick={() => handlePercentagePreset(item.pct)}
+                className="py-1 rounded-md border border-[#222226] bg-[#09090B] hover:border-[#3F3F46] hover:bg-[#18181B] font-mono text-[11px] text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
+              >
+                {item.label}
+              </motion.button>
+            ))}
           </div>
-          {enableSL && (
-            <div className="flex flex-col gap-0.5">
+        </div>
+
+        {/* Limit Price Input */}
+        {orderType === "limit" && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="limit-price" className="text-[#A1A1AA] font-medium">
+                Limit Price
+              </label>
+              <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+                Mkt ${formatPrice(currentPrice, activeSymbol)}
+              </span>
+            </div>
+            <input
+              id="limit-price"
+              type="number"
+              step="0.10"
+              value={limitPrice}
+              onChange={(e) => setLimitPrice(e.target.value)}
+              placeholder={formatPrice(currentPrice, activeSymbol)}
+              className="h-9 w-full rounded-lg bg-[#09090B] border border-[#222226] focus:border-[#FCD535] px-3 text-sm text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors"
+            />
+          </div>
+        )}
+
+        {/* Bracket Risk Controls (SL & TP) */}
+        <div className="flex flex-col gap-2.5 pt-2 border-t border-[#222226]">
+          {/* SL */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={enableSL}
+                  onChange={(e) => {
+                    setEnableSL(e.target.checked);
+                    if (e.target.checked && !stopLoss) {
+                      const defSL =
+                        selectedSide === "buy"
+                          ? effectivePrice * 0.99
+                          : effectivePrice * 1.01;
+                      setStopLoss(
+                        defSL.toFixed(SYMBOL_META[activeSymbol]?.digits ?? 2)
+                      );
+                    }
+                  }}
+                  className="w-3.5 h-3.5 accent-[#F6465D] rounded-xs cursor-pointer"
+                />
+                <span className="font-medium text-[#A1A1AA]">Stop Loss</span>
+              </label>
+              {enableSL && slEstLoss !== null && (
+                <span className="font-mono text-[11px] text-[#F6465D] tabular-nums">
+                  -${Math.abs(slEstLoss).toFixed(2)}
+                </span>
+              )}
+            </div>
+            {enableSL && (
               <input
                 type="number"
                 step="0.10"
                 value={stopLoss}
                 onChange={(e) => setStopLoss(e.target.value)}
-                placeholder={selectedSide === "buy" ? `< ${effectivePrice.toFixed(2)}` : `> ${effectivePrice.toFixed(2)}`}
-                className={`h-7.5 w-full bg-[#121214] border ${
-                  slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#F6465D]"
-                } rounded-none px-2.5 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+                placeholder={
+                  selectedSide === "buy"
+                    ? `< ${formatPrice(effectivePrice, activeSymbol)}`
+                    : `> ${formatPrice(effectivePrice, activeSymbol)}`
+                }
+                className={`h-8 w-full rounded-lg bg-[#09090B] border ${
+                  slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#FCD535]"
+                } px-3 text-xs text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors`}
               />
-              {slInvalid && (
-                <span className="text-[10px] text-[#F6465D] font-sans">
-                  {selectedSide === "buy" ? "Must be below entry price" : "Must be above entry price"}
+            )}
+          </div>
+
+          {/* TP */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={enableTP}
+                  onChange={(e) => {
+                    setEnableTP(e.target.checked);
+                    if (e.target.checked && !takeProfit) {
+                      const defTP =
+                        selectedSide === "buy"
+                          ? effectivePrice * 1.02
+                          : effectivePrice * 0.98;
+                      setTakeProfit(
+                        defTP.toFixed(SYMBOL_META[activeSymbol]?.digits ?? 2)
+                      );
+                    }
+                  }}
+                  className="w-3.5 h-3.5 accent-[#0ECB81] rounded-xs cursor-pointer"
+                />
+                <span className="font-medium text-[#A1A1AA]">Take Profit</span>
+              </label>
+              {enableTP && tpEstProfit !== null && (
+                <span className="font-mono text-[11px] text-[#0ECB81] tabular-nums">
+                  +${tpEstProfit.toFixed(2)}
                 </span>
               )}
             </div>
-          )}
-        </div>
-
-        <div className="h-px bg-[#222226]" />
-
-        {/* TP Row */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={enableTP}
-                onChange={(e) => {
-                  setEnableTP(e.target.checked);
-                  if (e.target.checked && !takeProfit) {
-                    const defTP = selectedSide === "buy" ? effectivePrice * 1.02 : effectivePrice * 0.98;
-                    setTakeProfit(defTP.toFixed(2));
-                  }
-                }}
-                className="w-3.5 h-3.5 accent-[#0ECB81] bg-[#121214] border-[#222226] rounded-none cursor-pointer"
-              />
-              <span className="font-sans font-semibold text-[#0ECB81] text-[11px] uppercase tracking-wider">
-                Take Profit
-              </span>
-            </label>
-            {enableTP && tpEstProfit !== null && (
-              <span className="font-mono tabular-nums text-[11px] text-[#0ECB81] font-medium">
-                Est: +${tpEstProfit.toFixed(2)}
-              </span>
-            )}
-          </div>
-          {enableTP && (
-            <div className="flex flex-col gap-0.5">
+            {enableTP && (
               <input
                 type="number"
                 step="0.10"
                 value={takeProfit}
                 onChange={(e) => setTakeProfit(e.target.value)}
-                placeholder={selectedSide === "buy" ? `> ${effectivePrice.toFixed(2)}` : `< ${effectivePrice.toFixed(2)}`}
-                className={`h-7.5 w-full bg-[#121214] border ${
-                  tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#0ECB81]"
-                } rounded-none px-2.5 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
+                placeholder={
+                  selectedSide === "buy"
+                    ? `> ${formatPrice(effectivePrice, activeSymbol)}`
+                    : `< ${formatPrice(effectivePrice, activeSymbol)}`
+                }
+                className={`h-8 w-full rounded-lg bg-[#09090B] border ${
+                  tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#FCD535]"
+                } px-3 text-xs text-[#F4F4F5] font-mono tabular-nums focus:outline-none transition-colors`}
               />
-              {tpInvalid && (
-                <span className="text-[10px] text-[#F6465D] font-sans">
-                  {selectedSide === "buy" ? "Must be above entry price" : "Must be below entry price"}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Margin Preview */}
-      <div className="p-2.5 rounded-none bg-[#0B0B0C] border border-[#222226] flex items-center justify-between text-xs">
-        <span className="text-[#71717A] font-sans font-medium">Estimated Margin:</span>
-        <span className="text-[#F4F4F5] font-mono tabular-nums font-semibold">
-          ${estimatedMargin.toFixed(2)} USD
-        </span>
-      </div>
-
-      {/* Single Solid Execution CTA Button */}
-      <button
-        id="btn-execute-order"
-        disabled={submitting}
-        onClick={handleExecute}
-        className={`h-9.5 w-full rounded-none font-sans font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer text-center disabled:opacity-50 ${
-          selectedSide === "buy"
-            ? "bg-[#0ECB81] hover:bg-[#0CA96C] text-black"
-            : "bg-[#F6465D] hover:bg-[#D8384E] text-white"
-        }`}
-      >
-        {submitting
-          ? "EXECUTING..."
-          : `${selectedSide.toUpperCase()} ${numericLots.toFixed(2)} ${activeSymbol.replace("USD", "")}`}
-      </button>
-
-      {/* Account Balance Ledger */}
-      <div className="p-3 rounded-none bg-[#0B0B0C] border border-[#222226] flex flex-col gap-2 text-xs">
-        <div className="flex justify-between items-center">
-          <span className="font-sans text-[#71717A] flex items-center gap-1.5">
-            <Wallet className="w-3.5 h-3.5 text-[#FCD535]" /> Demo Balance
-          </span>
-          <span className="text-[#F4F4F5] font-semibold font-mono tabular-nums">
-            ${account.balance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </span>
-        </div>
-        <div className="flex justify-between items-center">
-          <span className="font-sans text-[#71717A]">Free Margin</span>
-          <span className="text-[#0ECB81] font-semibold font-mono tabular-nums">
-            ${account.freeMargin.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </span>
-        </div>
-        <div className="flex justify-between items-center">
-          <span className="font-sans text-[#71717A]">Used Margin</span>
-          <span className="text-[#71717A] font-mono tabular-nums">
-            ${account.usedMargin.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function RiskEditModal({
-  position,
-  onClose,
-}: {
-  position: PositionItem;
-  onClose: () => void;
-}) {
-  const { getToken } = useAuth();
-  const updatePositionRiskLocally = useMarketStore((s) => s.updatePositionRiskLocally);
-  const [stopLoss, setStopLoss] = React.useState<string>(
-    position.stopLoss !== undefined && position.stopLoss !== null ? String(position.stopLoss) : ""
-  );
-  const [takeProfit, setTakeProfit] = React.useState<string>(
-    position.takeProfit !== undefined && position.takeProfit !== null ? String(position.takeProfit) : ""
-  );
-  const [saving, setSaving] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-
-  const slNum = stopLoss.trim() !== "" ? parseFloat(stopLoss) : null;
-  const tpNum = takeProfit.trim() !== "" ? parseFloat(takeProfit) : null;
-  const mult = getMultiplier(position.symbol);
-
-  // Validation against entry price
-  let slInvalid = false;
-  let tpInvalid = false;
-  if (slNum !== null && !isNaN(slNum)) {
-    if (position.side === "buy" && slNum >= position.entryPrice) slInvalid = true;
-    if (position.side === "sell" && slNum <= position.entryPrice) slInvalid = true;
-  }
-  if (tpNum !== null && !isNaN(tpNum)) {
-    if (position.side === "buy" && tpNum <= position.entryPrice) tpInvalid = true;
-    if (position.side === "sell" && tpNum >= position.entryPrice) tpInvalid = true;
-  }
-
-  const handleSave = async () => {
-    setError(null);
-    if (slInvalid) {
-      setError(
-        position.side === "buy"
-          ? `Stop Loss must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
-          : `Stop Loss must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
-      );
-      return;
-    }
-    if (tpInvalid) {
-      setError(
-        position.side === "buy"
-          ? `Take Profit must be strictly above Entry Price ($${position.entryPrice.toFixed(2)})`
-          : `Take Profit must be strictly below Entry Price ($${position.entryPrice.toFixed(2)})`
-      );
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const token = await getToken();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-
-      const res = await fetch(`${API_BASE_URL}/api/v1/positions/${position.id}/risk`, {
-        method: "PATCH",
-        headers,
-        body: JSON.stringify({
-          stop_loss: slNum !== null && !isNaN(slNum) ? slNum : null,
-          take_profit: tpNum !== null && !isNaN(tpNum) ? tpNum : null,
-        }),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData.detail || `Failed to update risk (${res.status})`);
-      } else {
-        const updated = await res.json();
-        updatePositionRiskLocally(position.id, {
-          stopLoss: updated.stop_loss !== null && updated.stop_loss !== undefined ? updated.stop_loss : undefined,
-          takeProfit: updated.take_profit !== null && updated.take_profit !== undefined ? updated.take_profit : undefined,
-        });
-        onClose();
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Error updating position risk");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md bg-[#121214] border border-[#222226] shadow-2xl p-5 flex flex-col gap-4">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-[#222226]">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-[#FCD535]" />
-            <h3 className="font-serif font-bold text-sm text-[#FFFFFF] tracking-tight">
-              Modify Position Risk #{position.orderId || position.id}
-            </h3>
-          </div>
-          <button onClick={onClose} className="text-[#71717A] hover:text-[#FFFFFF] cursor-pointer text-sm">
-            ✕
-          </button>
-        </div>
-
-        {/* Position Context */}
-        <div className="grid grid-cols-3 gap-2 p-2.5 bg-[#0B0B0C] border border-[#222226] text-xs">
-          <div>
-            <span className="text-[10px] text-[#71717A] uppercase font-sans">Instrument</span>
-            <div className="font-semibold text-[#FFFFFF] font-sans">
-              {position.symbol} · <span className={position.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"}>{position.side.toUpperCase()}</span>
-            </div>
-          </div>
-          <div>
-            <span className="text-[10px] text-[#71717A] uppercase font-sans">Volume</span>
-            <div className="font-mono text-[#F4F4F5] tabular-nums">{position.lots.toFixed(2)} Lots</div>
-          </div>
-          <div className="text-right">
-            <span className="text-[10px] text-[#71717A] uppercase font-sans">Entry Price</span>
-            <div className="font-mono text-[#FCD535] tabular-nums font-semibold">${position.entryPrice.toFixed(2)}</div>
+            )}
           </div>
         </div>
 
-        {error && (
-          <div className="p-2 bg-[#F6465D]/10 border border-[#F6465D]/30 text-[#F6465D] text-xs flex items-center gap-2">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-sans leading-tight">{error}</span>
-          </div>
-        )}
-
-        {/* Stop Loss Field */}
-        <div className="flex flex-col gap-1.5">
+        {/* Margin Summary + Submit CTA */}
+        <div className="flex flex-col gap-3 pt-2 border-t border-[#222226]">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-sans font-semibold text-[#F6465D]">Stop Loss (SL)</span>
-            {stopLoss && (
-              <button
-                type="button"
-                onClick={() => setStopLoss("")}
-                className="text-[10px] text-[#71717A] hover:text-[#F6465D] cursor-pointer"
-              >
-                Clear SL
-              </button>
-            )}
+            <span className="text-[#71717A]">Margin Required</span>
+            <span className="font-mono font-semibold text-[#F4F4F5] tabular-nums">
+              ${estimatedMargin.toFixed(2)}
+            </span>
           </div>
-          <input
-            type="number"
-            step="0.10"
-            value={stopLoss}
-            onChange={(e) => setStopLoss(e.target.value)}
-            placeholder={position.side === "buy" ? `< ${position.entryPrice.toFixed(2)}` : `> ${position.entryPrice.toFixed(2)}`}
-            className={`h-8 w-full bg-[#0B0B0C] border ${
-              slInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#F6465D]"
-            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
-          />
-          <div className="flex justify-between text-[10px] text-[#71717A]">
-            <span>{position.side === "buy" ? "Must be below entry price" : "Must be above entry price"}</span>
-            {slNum !== null && !isNaN(slNum) && (
-              <span className={slInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
-                {slInvalid
-                  ? "Invalid trigger"
-                  : `Est: -$${Math.abs(
-                      (position.side === "buy"
-                        ? slNum - position.entryPrice
-                        : position.entryPrice - slNum) *
-                        position.lots *
-                        mult
-                    ).toFixed(2)}`}
-              </span>
-            )}
-          </div>
-        </div>
 
-        {/* Take Profit Field */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-sans font-semibold text-[#0ECB81]">Take Profit (TP)</span>
-            {takeProfit && (
-              <button
-                type="button"
-                onClick={() => setTakeProfit("")}
-                className="text-[10px] text-[#71717A] hover:text-[#0ECB81] cursor-pointer"
-              >
-                Clear TP
-              </button>
-            )}
-          </div>
-          <input
-            type="number"
-            step="0.10"
-            value={takeProfit}
-            onChange={(e) => setTakeProfit(e.target.value)}
-            placeholder={position.side === "buy" ? `> ${position.entryPrice.toFixed(2)}` : `< ${position.entryPrice.toFixed(2)}`}
-            className={`h-8 w-full bg-[#0B0B0C] border ${
-              tpInvalid ? "border-[#F6465D]" : "border-[#222226] focus:border-[#0ECB81]"
-            } rounded-none px-3 text-[#F4F4F5] font-mono tabular-nums text-xs focus:outline-none transition-colors`}
-          />
-          <div className="flex justify-between text-[10px] text-[#71717A]">
-            <span>{position.side === "buy" ? "Must be above entry price" : "Must be below entry price"}</span>
-            {tpNum !== null && !isNaN(tpNum) && (
-              <span className={tpInvalid ? "text-[#F6465D]" : "text-[#71717A]"}>
-                {tpInvalid
-                  ? "Invalid trigger"
-                  : `Est: +$${Math.abs(
-                      (position.side === "buy"
-                        ? tpNum - position.entryPrice
-                        : position.entryPrice - tpNum) *
-                        position.lots *
-                        mult
-                    ).toFixed(2)}`}
-              </span>
-            )}
-          </div>
+          <motion.button
+            id="btn-execute-order"
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            disabled={submitting}
+            onClick={handleExecute}
+            className={`h-10 w-full rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50 ${
+              selectedSide === "buy"
+                ? "bg-[#0ECB81] hover:bg-[#0CA96C] text-[#09090B]"
+                : "bg-[#F6465D] hover:bg-[#D8384E] text-white"
+            }`}
+          >
+            {submitting
+              ? "Submitting..."
+              : `${selectedSide === "buy" ? "Buy" : "Sell"} ${numericLots.toFixed(2)} ${activeSymbol.replace("USD", "")}`}
+          </motion.button>
         </div>
+      </div>
 
-        {/* Modal Actions */}
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#222226]">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs font-sans text-[#A1A1AA] hover:text-[#FFFFFF] bg-[#1C1C1F] border border-[#222226] rounded-none cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving || slInvalid || tpInvalid}
-            onClick={handleSave}
-            className="px-4 py-1.5 text-xs font-sans font-bold uppercase tracking-wider text-black bg-[#FCD535] hover:bg-[#E5C02B] disabled:opacity-50 rounded-none cursor-pointer"
-          >
-            {saving ? "Updating..." : "Save Risk Parameters"}
-          </button>
+      {/* Quiet Account Summary Ledger */}
+      <div className="pt-3 border-t border-[#222226] flex flex-col gap-1.5 text-xs">
+        <div className="flex items-center justify-between">
+          <span className="text-[#71717A]">Demo Balance</span>
+          <span className="font-mono text-[#F4F4F5] font-medium tabular-nums">
+            ${account.balance.toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[#71717A]">Free Margin</span>
+          <span className="font-mono text-[#0ECB81] font-medium tabular-nums">
+            ${account.freeMargin.toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[#71717A]">Used Margin</span>
+          <span className="font-mono text-[#A1A1AA] tabular-nums">
+            ${account.usedMargin.toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </span>
         </div>
       </div>
     </div>
@@ -1006,13 +873,22 @@ function TerminalBottomDock() {
   const liveNotification = useMarketStore((s) => s.liveNotification);
   const clearLiveNotification = useMarketStore((s) => s.clearLiveNotification);
 
-  const [activeTab, setActiveTab] = React.useState<"positions" | "history" | "orders">("positions");
+  const [activeTab, setActiveTab] = React.useState<"positions" | "orders" | "history">(
+    "positions"
+  );
   const [closingId, setClosingId] = React.useState<number | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = React.useState<number | null>(null);
-  const [statusMsg, setStatusMsg] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = React.useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [editingRiskPos, setEditingRiskPos] = React.useState<PositionItem | null>(null);
 
-  // Compute live unrealized PnL per position
+  const pendingOrdersCount = React.useMemo(
+    () => orders.filter((o) => o.status === "pending").length,
+    [orders]
+  );
+
   const livePositions = React.useMemo(() => {
     return openPositions.map((pos) => {
       const sym = pos.symbol.toUpperCase();
@@ -1024,36 +900,30 @@ function TerminalBottomDock() {
         liveExit = pos.side === "buy" ? tick.bid : tick.ask;
       }
 
-      let pnl = 0;
-      if (pos.side === "buy") {
-        pnl = (liveExit - pos.entryPrice) * pos.lots * mult;
-      } else {
-        pnl = (pos.entryPrice - liveExit) * pos.lots * mult;
-      }
+      const pnl =
+        pos.side === "buy"
+          ? (liveExit - pos.entryPrice) * pos.lots * mult
+          : (pos.entryPrice - liveExit) * pos.lots * mult;
 
       const pnlPct = pos.marginUsed > 0 ? (pnl / pos.marginUsed) * 100 : 0;
 
-      return {
-        ...pos,
-        liveExit,
-        pnl,
-        pnlPct,
-      };
+      return { ...pos, liveExit, pnl, pnlPct };
     });
   }, [openPositions, ticks]);
 
-  const totalUnrealizedPnL = React.useMemo(() => {
-    return livePositions.reduce((sum, p) => sum + p.pnl, 0);
-  }, [livePositions]);
+  const totalUnrealizedPnL = React.useMemo(
+    () => livePositions.reduce((sum, p) => sum + p.pnl, 0),
+    [livePositions]
+  );
   const totalEquity = (account.balance || 0) + totalUnrealizedPnL;
-  const marginLevel = account.usedMargin > 0 ? (totalEquity / account.usedMargin) * 100 : null;
+  const marginLevel =
+    account.usedMargin > 0 ? (totalEquity / account.usedMargin) * 100 : null;
   const isMarginCall = marginLevel !== null && marginLevel <= 100 && marginLevel > 50;
   const isStopOutZone = marginLevel !== null && marginLevel <= 50;
 
   const handleClose = async (positionId: number) => {
     setStatusMsg(null);
     setClosingId(positionId);
-
     try {
       const token = await getToken();
       const headers: Record<string, string> = {};
@@ -1066,9 +936,7 @@ function TerminalBottomDock() {
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        const msg = err.detail || `Close failed (${res.status})`;
-        console.error(`[TerminalBottomDock] Close position #${positionId} failed (${res.status}):`, err);
-        setStatusMsg({ type: "error", text: msg });
+        setStatusMsg({ type: "error", text: err.detail || `Close failed (${res.status})` });
       } else {
         const data = await res.json();
         closePositionLocally(positionId, {
@@ -1083,10 +951,9 @@ function TerminalBottomDock() {
         });
         setStatusMsg({
           type: "success",
-          text: `Closed #${positionId} (${data.symbol}) at $${data.close_price.toFixed(2)} | Realized: ${data.realized_pnl >= 0 ? "+" : ""}$${data.realized_pnl.toFixed(2)}`,
+          text: `Closed #${positionId} (${data.symbol}) @ $${formatPrice(data.close_price, data.symbol)} | PnL: ${data.realized_pnl >= 0 ? "+" : ""}$${data.realized_pnl.toFixed(2)}`,
         });
 
-        // Background reconciliation
         try {
           const [acctRes, posRes, histRes] = await Promise.all([
             fetch(`${API_BASE_URL}/api/v1/orders/account`, { headers }),
@@ -1094,18 +961,17 @@ function TerminalBottomDock() {
             fetch(`${API_BASE_URL}/api/v1/positions/history`, { headers }),
           ]);
           if (acctRes.ok) useMarketStore.getState().syncAccount(await acctRes.json());
-          else console.error(`[TerminalBottomDock] Reconciliation account sync failed (${acctRes.status})`);
           if (posRes.ok) useMarketStore.getState().setOpenPositions(await posRes.json());
-          else console.error(`[TerminalBottomDock] Reconciliation positions sync failed (${posRes.status})`);
           if (histRes.ok) useMarketStore.getState().setClosedPositions(await histRes.json());
-          else console.error(`[TerminalBottomDock] Reconciliation history sync failed (${histRes.status})`);
         } catch (syncErr) {
-          console.error("[TerminalBottomDock] Post-close background sync error:", syncErr);
+          console.error("[TerminalBottomDock] Post-close sync error:", syncErr);
         }
       }
     } catch (err: unknown) {
-      console.error(`[TerminalBottomDock] Network error closing position #${positionId}:`, err);
-      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Error closing position" });
+      setStatusMsg({
+        type: "error",
+        text: err instanceof Error ? err.message : "Error closing position",
+      });
     } finally {
       setClosingId(null);
     }
@@ -1137,71 +1003,104 @@ function TerminalBottomDock() {
         });
         setStatusMsg({
           type: "success",
-          text: `Cancelled pending limit order #${serverOrderId} (${data.symbol}) and released $${Number(data.margin_used).toFixed(2)} margin.`,
+          text: `Cancelled limit order #${serverOrderId} (${data.symbol})`,
         });
       }
     } catch (err: unknown) {
-      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Error cancelling order" });
+      setStatusMsg({
+        type: "error",
+        text: err instanceof Error ? err.message : "Error cancelling order",
+      });
     } finally {
       setCancellingOrderId(null);
     }
   };
 
   return (
-    <div className="flex flex-col h-full gap-2">
-      {/* Dock Tabs Header */}
-      <div className="flex items-center justify-between pb-2 border-b border-[#222226] shrink-0">
-        <div className="flex items-center gap-4 text-xs font-sans">
-          <button
+    <div className="flex flex-col h-full min-h-0">
+      {/* Dock Header */}
+      <div className="h-9 px-4 border-b border-[#222226] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-5 h-full text-xs">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
             onClick={() => setActiveTab("positions")}
-            className={`flex items-center gap-1.5 pb-1 border-b-2 transition-colors cursor-pointer ${
+            className={`relative h-full flex items-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === "positions"
-                ? "border-[#FCD535] text-[#FFFFFF] font-semibold"
-                : "border-transparent text-[#71717A] hover:text-[#F4F4F5]"
+                ? "text-white font-semibold"
+                : "text-[#71717A] hover:text-[#F4F4F5]"
             }`}
           >
-            <span>Open Positions</span>
-            <span className="text-[10px] font-mono px-1 py-0.2 bg-[#1C1C1F] border border-[#222226] text-[#A1A1AA]">
+            <span>Positions</span>
+            <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
               {openPositions.length}
             </span>
-          </button>
+            {activeTab === "positions" && (
+              <motion.span
+                layoutId="dock-tab-underline"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#FCD535]"
+              />
+            )}
+          </motion.button>
 
-          <button
-            onClick={() => setActiveTab("history")}
-            className={`flex items-center gap-1.5 pb-1 border-b-2 transition-colors cursor-pointer ${
-              activeTab === "history"
-                ? "border-[#FCD535] text-[#FFFFFF] font-semibold"
-                : "border-transparent text-[#71717A] hover:text-[#F4F4F5]"
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            onClick={() => setActiveTab("orders")}
+            className={`relative h-full flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === "orders"
+                ? "text-white font-semibold"
+                : "text-[#71717A] hover:text-[#F4F4F5]"
             }`}
           >
-            <span>Trade History</span>
-            <span className="text-[10px] font-mono px-1 py-0.2 bg-[#1C1C1F] border border-[#222226] text-[#A1A1AA]">
+            <span>Open Orders</span>
+            <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+              {pendingOrdersCount > 0 ? pendingOrdersCount : orders.length}
+            </span>
+            {activeTab === "orders" && (
+              <motion.span
+                layoutId="dock-tab-underline"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#FCD535]"
+              />
+            )}
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.12 }}
+            onClick={() => setActiveTab("history")}
+            className={`relative h-full flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === "history"
+                ? "text-white font-semibold"
+                : "text-[#71717A] hover:text-[#F4F4F5]"
+            }`}
+          >
+            <span>History</span>
+            <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
               {closedPositions.length}
             </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("orders")}
-            className={`flex items-center gap-1.5 pb-1 border-b-2 transition-colors cursor-pointer ${
-              activeTab === "orders"
-                ? "border-[#FCD535] text-[#FFFFFF] font-semibold"
-                : "border-transparent text-[#71717A] hover:text-[#F4F4F5]"
-            }`}
-          >
-            <span>Orders Audit</span>
-            <span className="text-[10px] font-mono px-1 py-0.2 bg-[#1C1C1F] border border-[#222226] text-[#A1A1AA]">
-              {orders.length}
-            </span>
-          </button>
+            {activeTab === "history" && (
+              <motion.span
+                layoutId="dock-tab-underline"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#FCD535]"
+              />
+            )}
+          </motion.button>
         </div>
 
-        {/* Live Equity, Margin Level & Free Margin Chips */}
-        <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+        {/* Live Account Telemetry */}
+        <div className="flex items-center gap-4 text-[11px]">
           {marginLevel !== null && (
-            <div className="hidden lg:flex items-center gap-1.5 text-[11px]">
-              <span className="text-[#71717A] font-sans">Margin Lvl:</span>
+            <div className="hidden lg:flex items-center gap-1.5">
+              <span className="text-[#71717A]">Margin Lvl</span>
               <span
-                className={`font-semibold ${
+                className={`font-mono font-semibold tabular-nums ${
                   isStopOutZone
                     ? "text-[#F6465D]"
                     : isMarginCall
@@ -1212,50 +1111,58 @@ function TerminalBottomDock() {
                 {marginLevel.toFixed(1)}%
               </span>
               {isStopOutZone && (
-                <span className="px-1 py-0.2 text-[9px] font-sans font-bold uppercase bg-[#F6465D]/15 border border-[#F6465D]/40 text-[#F6465D] animate-pulse">
-                  STOP-OUT ≤50%
+                <span className="font-mono text-[10px] text-[#F6465D] uppercase">
+                  Stop-Out
                 </span>
               )}
               {isMarginCall && (
-                <span className="px-1 py-0.2 text-[9px] font-sans font-bold uppercase bg-[#FCD535]/15 border border-[#FCD535]/40 text-[#FCD535]">
-                  MARGIN CALL
+                <span className="font-mono text-[10px] text-[#FCD535] uppercase">
+                  Margin Call
                 </span>
               )}
             </div>
           )}
-          <div className="hidden sm:flex items-center gap-1 text-[11px]">
-            <span className="text-[#71717A] font-sans">Equity:</span>
-            <span className="font-semibold text-[#F4F4F5]">
-              ${totalEquity.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+
+          <div className="hidden sm:flex items-center gap-1.5">
+            <span className="text-[#71717A]">Equity</span>
+            <span className="font-mono font-medium text-[#F4F4F5] tabular-nums">
+              ${totalEquity.toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
             </span>
           </div>
-          <div className="hidden md:flex items-center gap-1 text-[11px]">
-            <span className="text-[#71717A] font-sans">Free Margin:</span>
-            <span className="text-[#0ECB81] font-semibold">
-              ${account.freeMargin.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex items-center gap-1 text-[11px]">
-            <span className="text-[#71717A] font-sans">Unrealized PnL:</span>
-            <span className={`font-bold ${totalUnrealizedPnL >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"}`}>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[#71717A]">Unrealized PnL</span>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                totalUnrealizedPnL >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
+              }`}
+            >
               {totalUnrealizedPnL >= 0 ? "+" : ""}${totalUnrealizedPnL.toFixed(2)}
             </span>
           </div>
         </div>
       </div>
 
+      {/* Inline Push / Status Notifications */}
       {liveNotification && (
         <div
-          className={`px-2.5 py-1 text-xs font-sans border shrink-0 flex items-center justify-between ${
+          className={`px-4 py-1.5 border-b border-[#222226] text-xs flex items-center justify-between shrink-0 ${
             liveNotification.kind === "sl" || liveNotification.kind === "stop_out"
-              ? "bg-[#F6465D]/10 border-[#F6465D]/30 text-[#F6465D]"
+              ? "bg-[#F6465D]/10 text-[#F6465D]"
               : liveNotification.kind === "tp"
-              ? "bg-[#0ECB81]/10 border-[#0ECB81]/30 text-[#0ECB81]"
-              : "bg-[#FCD535]/10 border-[#FCD535]/30 text-[#FCD535]"
+              ? "bg-[#0ECB81]/10 text-[#0ECB81]"
+              : "bg-[#FCD535]/10 text-[#FCD535]"
           }`}
         >
-          <span>{liveNotification.text}</span>
-          <button onClick={clearLiveNotification} className="text-[10px] uppercase font-mono cursor-pointer">
+          <span className="font-mono text-[11px] tabular-nums">{liveNotification.text}</span>
+          <button
+            type="button"
+            onClick={clearLiveNotification}
+            className="font-mono text-[10px] uppercase text-[#A1A1AA] hover:text-white cursor-pointer"
+          >
             Dismiss
           </button>
         </div>
@@ -1263,131 +1170,130 @@ function TerminalBottomDock() {
 
       {statusMsg && (
         <div
-          className={`px-2.5 py-1 text-xs font-sans border shrink-0 flex items-center justify-between ${
+          className={`px-4 py-1.5 border-b border-[#222226] text-xs flex items-center justify-between shrink-0 ${
             statusMsg.type === "success"
-              ? "bg-[#0ECB81]/10 border-[#0ECB81]/30 text-[#0ECB81]"
-              : "bg-[#F6465D]/10 border-[#F6465D]/30 text-[#F6465D]"
+              ? "bg-[#0ECB81]/10 text-[#0ECB81]"
+              : "bg-[#F6465D]/10 text-[#F6465D]"
           }`}
         >
-          <span>{statusMsg.text}</span>
-          <button onClick={() => setStatusMsg(null)} className="text-[10px] uppercase font-mono cursor-pointer">
+          <span className="font-mono text-[11px] tabular-nums">{statusMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMsg(null)}
+            className="font-mono text-[10px] uppercase text-[#A1A1AA] hover:text-white cursor-pointer"
+          >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* DOCK TAB 1: OPEN POSITIONS */}
+      {/* TAB 1: POSITIONS */}
       {activeTab === "positions" && (
-        <div className="overflow-x-auto flex-1">
+        <div className="flex-1 overflow-auto">
           {livePositions.length === 0 ? (
-            <div className="h-32 flex flex-col items-center justify-center gap-1 text-[#71717A] text-xs">
-              <span>No open positions.</span>
-              <span className="text-[11px] text-[#52525B]">Execute an order above to monitor live floating PnL.</span>
+            <div className="h-full min-h-[120px] flex items-center justify-center text-xs text-[#71717A]">
+              No open positions
             </div>
           ) : (
-            <table className="w-full text-left text-xs font-sans border-collapse">
-              <thead>
-                <tr className="border-b border-[#222226] text-[#71717A] text-[11px] uppercase tracking-wider">
-                  <th className="py-2 px-3 font-medium">Position</th>
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#111113] border-b border-[#222226] font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                <tr>
+                  <th className="py-2 px-4 font-medium">Pair</th>
                   <th className="py-2 px-3 font-medium">Side</th>
-                  <th className="py-2 px-3 font-medium">Symbol</th>
-                  <th className="py-2 px-3 font-medium">Lots</th>
+                  <th className="py-2 px-3 font-medium text-right">Size</th>
                   <th className="py-2 px-3 font-medium text-right">Entry</th>
-                  <th className="py-2 px-3 font-medium text-right">Market Price</th>
+                  <th className="py-2 px-3 font-medium text-right">Mark</th>
                   <th className="py-2 px-3 font-medium text-right">SL</th>
                   <th className="py-2 px-3 font-medium text-right">TP</th>
                   <th className="py-2 px-3 font-medium text-right">Margin</th>
-                  <th className="py-2 px-3 font-medium text-right">Unrealized PnL</th>
-                  <th className="py-2 px-3 font-medium text-right">Return %</th>
-                  <th className="py-2 px-3 font-medium text-center">Action</th>
+                  <th className="py-2 px-3 font-medium text-right">PnL</th>
+                  <th className="py-2 px-4 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#222226]">
                 {livePositions.map((pos) => (
-                  <tr key={pos.id} className="hover:bg-[#1C1C1F] transition-colors">
-                    <td className="py-2 px-3 font-mono text-[11px] text-[#A1A1AA]">
-                      #{pos.orderId || pos.id}
+                  <tr key={pos.id} className="hover:bg-[#18181B] transition-colors">
+                    <td className="py-2.5 px-4 font-medium text-[#F4F4F5]">
+                      {pos.symbol}{" "}
+                      <span className="font-mono text-[10px] text-[#71717A] tabular-nums">
+                        #{pos.orderId || pos.id}
+                      </span>
                     </td>
-                    <td className="py-2 px-3">
+                    <td className="py-2.5 px-3">
                       <span
-                        className={`px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none ${
-                          pos.side === "buy"
-                            ? "bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30"
-                            : "bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30"
+                        className={`font-mono text-[11px] font-semibold uppercase ${
+                          pos.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"
                         }`}
                       >
                         {pos.side}
                       </span>
                     </td>
-                    <td className="py-2 px-3 font-medium text-[#F4F4F5] font-sans">
-                      {pos.symbol}
-                    </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-[#F4F4F5]">
+                    <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] tabular-nums">
                       {pos.lots.toFixed(2)}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[#A1A1AA]">
-                      ${pos.entryPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    <td className="py-2.5 px-3 text-right font-mono text-[#A1A1AA] tabular-nums">
+                      ${formatPrice(pos.entryPrice, pos.symbol)}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-semibold">
-                      ${pos.liveExit.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] font-medium tabular-nums">
+                      ${formatPrice(pos.liveExit, pos.symbol)}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-xs">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                       <button
+                        type="button"
                         onClick={() => setEditingRiskPos(pos)}
-                        className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
-                        title="Modify Stop Loss & Take Profit"
+                        className="hover:underline cursor-pointer"
                       >
-                        <span className={pos.stopLoss ? "text-[#F6465D] font-medium" : "text-[#52525B]"}>
-                          {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        <span className={pos.stopLoss ? "text-[#F6465D]" : "text-[#52525B]"}>
+                          {pos.stopLoss ? `$${formatPrice(pos.stopLoss, pos.symbol)}` : "—"}
                         </span>
                       </button>
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-xs">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                       <button
+                        type="button"
                         onClick={() => setEditingRiskPos(pos)}
-                        className="hover:underline cursor-pointer inline-flex items-center gap-1 justify-end"
-                        title="Modify Stop Loss & Take Profit"
+                        className="hover:underline cursor-pointer"
                       >
-                        <span className={pos.takeProfit ? "text-[#0ECB81] font-medium" : "text-[#52525B]"}>
-                          {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                        <span className={pos.takeProfit ? "text-[#0ECB81]" : "text-[#52525B]"}>
+                          {pos.takeProfit ? `$${formatPrice(pos.takeProfit, pos.symbol)}` : "—"}
                         </span>
                       </button>
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[#71717A]">
+                    <td className="py-2.5 px-3 text-right font-mono text-[#71717A] tabular-nums">
                       ${pos.marginUsed.toFixed(2)}
                     </td>
                     <td
-                      className={`py-2 px-3 font-mono tabular-nums text-right font-bold ${
+                      className={`py-2.5 px-3 text-right font-mono font-semibold tabular-nums ${
                         pos.pnl >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
                       }`}
                     >
-                      {pos.pnl >= 0 ? "+" : ""}
-                      ${pos.pnl.toFixed(2)}
+                      {pos.pnl >= 0 ? "+" : ""}${pos.pnl.toFixed(2)}{" "}
+                      <span className="text-[10px] font-normal opacity-80">
+                        ({pos.pnlPct >= 0 ? "+" : ""}
+                        {pos.pnlPct.toFixed(1)}%)
+                      </span>
                     </td>
-                    <td
-                      className={`py-2 px-3 font-mono tabular-nums text-right font-medium ${
-                        pos.pnlPct >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
-                      }`}
-                    >
-                      {pos.pnlPct >= 0 ? "+" : ""}
-                      {pos.pnlPct.toFixed(2)}%
-                    </td>
-                    <td className="py-2 px-3 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
-                        <button
+                    <td className="py-2.5 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.97 }}
+                          transition={{ duration: 0.12 }}
                           onClick={() => setEditingRiskPos(pos)}
-                          className="px-1.5 py-0.5 text-xs font-sans font-medium rounded-none bg-[#1C1C1F] hover:bg-[#222226] text-[#A1A1AA] hover:text-[#FFFFFF] border border-[#222226] transition-colors cursor-pointer"
-                          title="Modify Stop Loss & Take Profit"
+                          className="rounded-md border border-[#222226] bg-[#09090B] hover:bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
                         >
-                          TP/SL
-                        </button>
-                        <button
+                          SL/TP
+                        </motion.button>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.97 }}
+                          transition={{ duration: 0.12 }}
                           onClick={() => handleClose(pos.id)}
                           disabled={closingId === pos.id}
-                          className="px-2 py-0.5 text-xs font-sans font-medium rounded-none bg-[#F6465D]/15 hover:bg-[#F6465D] text-[#F6465D] hover:text-white border border-[#F6465D]/30 transition-colors disabled:opacity-50 cursor-pointer"
+                          className="rounded-md border border-[#F6465D]/30 bg-[#F6465D]/10 hover:bg-[#F6465D] px-2.5 py-1 text-[11px] font-medium text-[#F6465D] hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          {closingId === pos.id ? "CLOSING..." : "CLOSE"}
-                        </button>
+                          {closingId === pos.id ? "Closing..." : "Close"}
+                        </motion.button>
                       </div>
                     </td>
                   </tr>
@@ -1398,203 +1304,92 @@ function TerminalBottomDock() {
         </div>
       )}
 
-      {/* DOCK TAB 2: TRADE HISTORY */}
-      {activeTab === "history" && (
-        <div className="overflow-x-auto flex-1">
-          {closedPositions.length === 0 ? (
-            <div className="h-32 flex flex-col items-center justify-center gap-1 text-[#71717A] text-xs">
-              <span>No trade history.</span>
-              <span className="text-[11px] text-[#52525B]">Closed positions and realized PnL will appear here.</span>
-            </div>
-          ) : (
-            <table className="w-full text-left text-xs font-sans border-collapse">
-              <thead>
-                <tr className="border-b border-[#222226] text-[#71717A] text-[11px] uppercase tracking-wider">
-                  <th className="py-2 px-3 font-medium">Side</th>
-                  <th className="py-2 px-3 font-medium">Symbol</th>
-                  <th className="py-2 px-3 font-medium">Lots</th>
-                  <th className="py-2 px-3 font-medium text-right">Entry</th>
-                  <th className="py-2 px-3 font-medium text-right">Exit Price</th>
-                  <th className="py-2 px-3 font-medium text-right">SL</th>
-                  <th className="py-2 px-3 font-medium text-right">TP</th>
-                  <th className="py-2 px-3 font-medium text-right">Realized PnL</th>
-                  <th className="py-2 px-3 font-medium text-center">Trigger</th>
-                  <th className="py-2 px-3 font-medium text-right">Closed At</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#222226]">
-                {closedPositions.map((pos) => {
-                  const pnl = pos.realizedPnl ?? 0;
-                  return (
-                    <tr key={pos.id} className="hover:bg-[#1C1C1F] transition-colors">
-                      <td className="py-2 px-3">
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none ${
-                            pos.side === "buy"
-                              ? "bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30"
-                              : "bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30"
-                          }`}
-                        >
-                          {pos.side}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 font-medium text-[#F4F4F5] font-sans">
-                        {pos.symbol}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-[#F4F4F5]">
-                        {pos.lots.toFixed(2)}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-right text-[#A1A1AA]">
-                        ${pos.entryPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-semibold">
-                        ${(pos.closePrice || pos.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-right text-xs text-[#71717A]">
-                        {pos.stopLoss ? `$${pos.stopLoss.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-right text-xs text-[#71717A]">
-                        {pos.takeProfit ? `$${pos.takeProfit.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
-                      </td>
-                      <td
-                        className={`py-2 px-3 font-mono tabular-nums text-right font-bold ${
-                          pnl >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
-                        }`}
-                      >
-                        {pnl >= 0 ? "+" : ""}
-                        ${pnl.toFixed(2)}
-                      </td>
-                      <td className="py-2 px-3 text-center">
-                        {pos.closedReason === "sl" || pos.closedReason === "sl_hit" ? (
-                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30">
-                            SL Hit
-                          </span>
-                        ) : pos.closedReason === "tp" || pos.closedReason === "tp_hit" ? (
-                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30">
-                            TP Hit
-                          </span>
-                        ) : pos.closedReason === "stop_out" ? (
-                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-none bg-[#F6465D]/20 text-[#F6465D] border border-[#F6465D]/50">
-                            Stop-Out
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
-                            Manual
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[11px] text-[#71717A]">
-                        {pos.closedAt ? new Date(pos.closedAt).toLocaleTimeString() : "Recent"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
-
-      {/* DOCK TAB 3: ORDERS AUDIT */}
+      {/* TAB 2: OPEN ORDERS */}
       {activeTab === "orders" && (
-        <div className="overflow-x-auto flex-1">
+        <div className="flex-1 overflow-auto">
           {orders.length === 0 ? (
-            <div className="h-32 flex flex-col items-center justify-center gap-1 text-[#71717A] text-xs">
-              <span>No orders recorded in this session.</span>
+            <div className="h-full min-h-[120px] flex items-center justify-center text-xs text-[#71717A]">
+              No orders recorded
             </div>
           ) : (
-            <table className="w-full text-left text-xs font-sans border-collapse">
-              <thead>
-                <tr className="border-b border-[#222226] text-[#71717A] text-[11px] uppercase tracking-wider">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#111113] border-b border-[#222226] font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                <tr>
+                  <th className="py-2 px-4 font-medium">Pair</th>
                   <th className="py-2 px-3 font-medium">Side</th>
-                  <th className="py-2 px-3 font-medium">Symbol</th>
                   <th className="py-2 px-3 font-medium">Type</th>
-                  <th className="py-2 px-3 font-medium">Volume</th>
+                  <th className="py-2 px-3 font-medium text-right">Size</th>
                   <th className="py-2 px-3 font-medium text-right">Req / Fill Price</th>
                   <th className="py-2 px-3 font-medium text-right">SL / TP</th>
                   <th className="py-2 px-3 font-medium text-right">Margin</th>
                   <th className="py-2 px-3 font-medium text-right">Status</th>
-                  <th className="py-2 px-3 font-medium text-center">Action</th>
+                  <th className="py-2 px-4 font-medium text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#222226]">
                 {orders.map((o) => (
-                  <tr key={o.id} className="hover:bg-[#1C1C1F] transition-colors">
-                    <td className="py-2 px-3">
+                  <tr key={o.id} className="hover:bg-[#18181B] transition-colors">
+                    <td className="py-2.5 px-4 font-medium text-[#F4F4F5]">{o.symbol}</td>
+                    <td className="py-2.5 px-3">
                       <span
-                        className={`px-1.5 py-0.5 rounded-none text-[10px] font-sans font-bold uppercase ${
-                          o.side === "buy"
-                            ? "bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30"
-                            : "bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30"
+                        className={`font-mono text-[11px] font-semibold uppercase ${
+                          o.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"
                         }`}
                       >
                         {o.side}
                       </span>
                     </td>
-                    <td className="py-2 px-3 font-medium text-[#F4F4F5] font-sans">
-                      {o.symbol}
-                    </td>
-                    <td className="py-2 px-3 text-[#71717A] font-sans uppercase text-[11px]">
+                    <td className="py-2.5 px-3 font-mono text-[11px] uppercase text-[#71717A]">
                       {o.orderType}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-[#F4F4F5]">
+                    <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] tabular-nums">
                       {o.lots.toFixed(2)}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[#F4F4F5] font-medium">
+                    <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] tabular-nums">
                       {o.fillPrice
-                        ? `$${o.fillPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+                        ? `$${formatPrice(o.fillPrice, o.symbol)}`
                         : o.requestedPrice
-                        ? `Limit $${o.requestedPrice.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
-                        : "At Market"}
+                        ? `$${formatPrice(o.requestedPrice, o.symbol)}`
+                        : "Market"}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[11px] text-[#71717A]">
-                      {o.stopLoss || o.takeProfit ? (
-                        <span>
-                          {o.stopLoss ? `SL: $${o.stopLoss.toFixed(2)}` : ""}
-                          {o.stopLoss && o.takeProfit ? " · " : ""}
-                          {o.takeProfit ? `TP: $${o.takeProfit.toFixed(2)}` : ""}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
+                    <td className="py-2.5 px-3 text-right font-mono text-[11px] text-[#71717A] tabular-nums">
+                      {o.stopLoss || o.takeProfit
+                        ? `${o.stopLoss ? `SL ${formatPrice(o.stopLoss, o.symbol)}` : ""}${
+                            o.stopLoss && o.takeProfit ? " / " : ""
+                          }${o.takeProfit ? `TP ${formatPrice(o.takeProfit, o.symbol)}` : ""}`
+                        : "—"}
                     </td>
-                    <td className="py-2 px-3 font-mono tabular-nums text-right text-[#71717A]">
+                    <td className="py-2.5 px-3 text-right font-mono text-[#71717A] tabular-nums">
                       ${o.marginUsed.toFixed(2)}
                     </td>
-                    <td className="py-2 px-3 text-right">
+                    <td className="py-2.5 px-3 text-right font-mono text-[11px] uppercase">
                       {o.status === "pending" && (
-                        <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-none bg-[#FCD535]/15 border border-[#FCD535]/30 text-[#FCD535] text-[11px] font-sans font-medium">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#FCD535] animate-pulse" />
-                          PENDING
-                        </span>
+                        <span className="text-[#FCD535]">Pending</span>
                       )}
                       {o.status === "filled" && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-none bg-[#0ECB81]/15 border border-[#0ECB81]/30 text-[#0ECB81] text-[11px] font-sans font-medium">
-                          <CheckCircle2 className="w-3 h-3" />
-                          FILLED
-                        </span>
+                        <span className="text-[#0ECB81]">Filled</span>
                       )}
                       {o.status === "cancelled" && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-none bg-[#1C1C1F] border border-[#222226] text-[#71717A] text-[11px] font-sans font-medium">
-                          CANCELLED
-                        </span>
+                        <span className="text-[#71717A]">Cancelled</span>
                       )}
                       {o.status === "rejected" && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-none bg-[#F6465D]/15 border border-[#F6465D]/30 text-[#F6465D] text-[11px] font-sans font-medium" title={o.errorMessage}>
-                          <XCircle className="w-3 h-3" />
-                          REJECTED
+                        <span className="text-[#F6465D]" title={o.errorMessage}>
+                          Rejected
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-center">
+                    <td className="py-2.5 px-4 text-right">
                       {o.status === "pending" && o.serverId ? (
-                        <button
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.97 }}
+                          transition={{ duration: 0.12 }}
                           onClick={() => handleCancelOrder(o.serverId!)}
                           disabled={cancellingOrderId === o.serverId}
-                          className="px-2 py-0.5 text-[11px] font-sans font-medium rounded-none bg-[#1C1C1F] hover:bg-[#F6465D] text-[#A1A1AA] hover:text-white border border-[#222226] transition-colors disabled:opacity-50 cursor-pointer"
+                          className="rounded-md border border-[#222226] bg-[#09090B] hover:border-[#F6465D]/40 hover:text-[#F6465D] px-2.5 py-1 text-[11px] font-medium text-[#A1A1AA] transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          {cancellingOrderId === o.serverId ? "CANCELLING..." : "CANCEL"}
-                        </button>
+                          {cancellingOrderId === o.serverId ? "Cancelling..." : "Cancel"}
+                        </motion.button>
                       ) : (
                         <span className="text-[#52525B]">—</span>
                       )}
@@ -1607,7 +1402,81 @@ function TerminalBottomDock() {
         </div>
       )}
 
-      {/* Inline Risk Management Modal */}
+      {/* TAB 3: HISTORY */}
+      {activeTab === "history" && (
+        <div className="flex-1 overflow-auto">
+          {closedPositions.length === 0 ? (
+            <div className="h-full min-h-[120px] flex items-center justify-center text-xs text-[#71717A]">
+              No closed trades
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#111113] border-b border-[#222226] font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                <tr>
+                  <th className="py-2 px-4 font-medium">Pair</th>
+                  <th className="py-2 px-3 font-medium">Side</th>
+                  <th className="py-2 px-3 font-medium text-right">Size</th>
+                  <th className="py-2 px-3 font-medium text-right">Entry</th>
+                  <th className="py-2 px-3 font-medium text-right">Exit</th>
+                  <th className="py-2 px-3 font-medium text-right">Realized PnL</th>
+                  <th className="py-2 px-3 font-medium text-center">Trigger</th>
+                  <th className="py-2 px-4 font-medium text-right">Closed</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#222226]">
+                {closedPositions.map((pos) => {
+                  const pnl = pos.realizedPnl ?? 0;
+                  return (
+                    <tr key={pos.id} className="hover:bg-[#18181B] transition-colors">
+                      <td className="py-2.5 px-4 font-medium text-[#F4F4F5]">{pos.symbol}</td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`font-mono text-[11px] font-semibold uppercase ${
+                            pos.side === "buy" ? "text-[#0ECB81]" : "text-[#F6465D]"
+                          }`}
+                        >
+                          {pos.side}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] tabular-nums">
+                        {pos.lots.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#A1A1AA] tabular-nums">
+                        ${formatPrice(pos.entryPrice, pos.symbol)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#F4F4F5] tabular-nums">
+                        ${formatPrice(pos.closePrice || pos.currentPrice, pos.symbol)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono font-semibold tabular-nums ${
+                          pnl >= 0 ? "text-[#0ECB81]" : "text-[#F6465D]"
+                        }`}
+                      >
+                        {pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono text-[10px] uppercase">
+                        {pos.closedReason === "sl" || pos.closedReason === "sl_hit" ? (
+                          <span className="text-[#F6465D]">SL Hit</span>
+                        ) : pos.closedReason === "tp" || pos.closedReason === "tp_hit" ? (
+                          <span className="text-[#0ECB81]">TP Hit</span>
+                        ) : pos.closedReason === "stop_out" ? (
+                          <span className="text-[#F6465D]">Stop-Out</span>
+                        ) : (
+                          <span className="text-[#71717A]">Manual</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-[11px] text-[#71717A] tabular-nums">
+                        {pos.closedAt ? new Date(pos.closedAt).toLocaleTimeString() : "Recent"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
       {editingRiskPos && (
         <RiskEditModal
           position={editingRiskPos}
@@ -1619,9 +1488,12 @@ function TerminalBottomDock() {
 }
 
 export default function TerminalPage() {
-  const { user } = useUser();
+  const router = useRouter();
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
+  const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
+  const ticks = useMarketStore((s) => s.ticks);
+  const activeTick = ticks[activeSymbol];
   const wsStatus = useMarketStore((s) => s.wsStatus);
   const wsLatency = useMarketStore((s) => s.wsLatency);
   const syncAccount = useMarketStore((s) => s.syncAccount);
@@ -1630,337 +1502,328 @@ export default function TerminalPage() {
   const setOrdersHistory = useMarketStore((s) => s.setOrdersHistory);
   const health = useBackendHealth();
 
-  const [timeframe, setTimeframe] = React.useState<"1m" | "5m" | "15m" | "1h" | "4h" | "1D">("1m");
+  const [timeframe, setTimeframe] = React.useState<Timeframe>("1m");
+  const [chartDataSource, setChartDataSource] =
+    React.useState<ChartDataSource>("loading");
 
-  // Initialize live WebSocket stream
   useMarketStream();
 
-  // Initial account, positions, and orders hydration
   React.useEffect(() => {
     let isMounted = true;
     async function loadData() {
       if (!isLoaded) return;
-
       try {
         const token = await getToken();
         const headers: Record<string, string> = {};
-        if (token) {
-          headers["Authorization"] = `Bearer ${token}`;
-        }
+        if (token) headers["Authorization"] = `Bearer ${token}`;
 
-        // 1. Account sync
-        try {
-          const acctRes = await fetch(`${API_BASE_URL}/api/v1/orders/account`, { headers });
-          if (acctRes.ok) {
-            const acct = await acctRes.json();
-            if (isMounted) {
-              syncAccount({
-                balance: acct.balance,
-                equity: acct.equity,
-                usedMargin: acct.used_margin,
-                freeMargin: acct.free_margin,
-                leverage: acct.leverage,
-              });
-            }
-          } else {
-            console.error(
-              `[Terminal] GET ${API_BASE_URL}/api/v1/orders/account failed (${acctRes.status}):`,
-              await acctRes.text().catch(() => "")
-            );
-          }
-        } catch (acctErr) {
-          console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/orders/account:`, acctErr);
-        }
+        const [acctRes, posRes, histRes, ordRes] = await Promise.allSettled([
+          fetch(`${API_BASE_URL}/api/v1/orders/account`, { headers }),
+          fetch(`${API_BASE_URL}/api/v1/positions`, { headers }),
+          fetch(`${API_BASE_URL}/api/v1/positions/history`, { headers }),
+          fetch(`${API_BASE_URL}/api/v1/orders/history`, { headers }),
+        ]);
 
-        // 2. Open positions sync
-        try {
-          const posRes = await fetch(`${API_BASE_URL}/api/v1/positions`, { headers });
-          if (posRes.ok) {
-            const posData: PositionItem[] = await posRes.json();
-            if (isMounted) {
-              setOpenPositions(posData);
-            }
-          } else {
-            console.error(
-              `[Terminal] GET ${API_BASE_URL}/api/v1/positions failed (${posRes.status}):`,
-              await posRes.text().catch(() => "")
-            );
-          }
-        } catch (posErr) {
-          console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/positions:`, posErr);
-        }
+        if (!isMounted) return;
 
-        // 3. Closed history sync
-        try {
-          const histRes = await fetch(`${API_BASE_URL}/api/v1/positions/history`, { headers });
-          if (histRes.ok) {
-            const histData: PositionItem[] = await histRes.json();
-            if (isMounted) {
-              setClosedPositions(histData);
-            }
-          } else {
-            console.error(
-              `[Terminal] GET ${API_BASE_URL}/api/v1/positions/history failed (${histRes.status}):`,
-              await histRes.text().catch(() => "")
-            );
-          }
-        } catch (histErr) {
-          console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/positions/history:`, histErr);
+        if (acctRes.status === "fulfilled" && acctRes.value.ok) {
+          const acct = await acctRes.value.json();
+          syncAccount({
+            balance: acct.balance,
+            equity: acct.equity,
+            usedMargin: acct.used_margin,
+            freeMargin: acct.free_margin,
+            leverage: acct.leverage,
+          });
         }
-
-        // 4. Orders audit & pending limit orders sync
-        try {
-          const ordRes = await fetch(`${API_BASE_URL}/api/v1/orders/history`, { headers });
-          if (ordRes.ok) {
-            const ordData = await ordRes.json();
-            if (isMounted) {
-              setOrdersHistory(ordData);
-            }
-          } else {
-            console.error(
-              `[Terminal] GET ${API_BASE_URL}/api/v1/orders/history failed (${ordRes.status}):`,
-              await ordRes.text().catch(() => "")
-            );
-          }
-        } catch (ordErr) {
-          console.error(`[Terminal] Network error fetching ${API_BASE_URL}/api/v1/orders/history:`, ordErr);
+        if (posRes.status === "fulfilled" && posRes.value.ok) {
+          setOpenPositions(await posRes.value.json());
+        }
+        if (histRes.status === "fulfilled" && histRes.value.ok) {
+          setClosedPositions(await histRes.value.json());
+        }
+        if (ordRes.status === "fulfilled" && ordRes.value.ok) {
+          setOrdersHistory(await ordRes.value.json());
         }
       } catch (err) {
         console.error("[Terminal] Initial state hydration error:", err);
       }
     }
 
-    loadData();
+    void loadData();
     return () => {
       isMounted = false;
     };
-  }, [isLoaded, isSignedIn, getToken, syncAccount, setOpenPositions, setClosedPositions, setOrdersHistory]);
+  }, [
+    isLoaded,
+    isSignedIn,
+    getToken,
+    syncAccount,
+    setOpenPositions,
+    setClosedPositions,
+    setOrdersHistory,
+  ]);
+
+  const activeMeta = SYMBOL_META[activeSymbol] || {
+    label: activeSymbol,
+    name: activeSymbol,
+    digits: 2,
+    sourceLabel: "Market",
+  };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0B0B0C] text-[#F4F4F5] overflow-hidden select-none font-sans">
+    <div className="h-screen w-screen flex flex-col bg-[#09090B] text-[#F4F4F5] overflow-hidden font-sans antialiased">
       <React.Suspense fallback={null}>
         <SymbolParamWatcher />
       </React.Suspense>
-      {/* ── Institutional Header Bar (h-12) ── */}
-      <header className="h-12 border-b border-[#222226] bg-[#121214] px-4 flex items-center justify-between shrink-0 z-30">
-        <div className="flex items-center gap-6 h-full">
-          {/* Logo Mark */}
-          <Link href="/" className="flex items-center gap-2 font-bold text-sm tracking-wider text-[#FFFFFF]">
-            <div className="w-2.5 h-2.5 bg-[#FCD535] rounded-none shrink-0" />
-            <span className="font-serif font-bold text-base tracking-tight text-[#FFFFFF]">ZYNTRA</span>
-            <span className="text-[10px] text-[#71717A] font-mono px-1 py-0.5 bg-[#1C1C1F] border border-[#222226] rounded-none">
-              PRO
-            </span>
+
+      {/* ── Compact Top Bar (48px) ── */}
+      <header className="h-12 border-b border-[#222226] bg-[#111113] px-4 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-4 min-w-0">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
+            <span className="inline-block h-2.5 w-2.5 bg-[#FCD535]" />
+            <span className="text-sm font-bold tracking-tight text-white">ZYNTRA</span>
           </Link>
 
-          {/* Navigation Links with Active Bottom Underline */}
-          <nav className="flex items-center gap-1 h-full">
-            <Link
-              href="/"
-              className="h-12 flex items-center px-3.5 text-xs font-medium text-[#71717A] hover:text-[#F4F4F5] border-b-2 border-transparent hover:border-[#222226] transition-colors"
-            >
-              Markets
-            </Link>
-            <Link
-              href="/terminal"
-              className="h-12 flex items-center px-3.5 text-xs font-semibold text-[#FFFFFF] border-b-2 border-[#FCD535] transition-colors"
-            >
-              Terminal
-            </Link>
-            <Link
-              href="/portfolio"
-              className="h-12 flex items-center px-3.5 text-xs font-medium text-[#71717A] hover:text-[#F4F4F5] border-b-2 border-transparent hover:border-[#222226] transition-colors"
-            >
-              Portfolio
-            </Link>
+          <div className="h-4 w-px bg-[#222226] shrink-0" />
+
+          {/* Symbol Switcher */}
+          <nav
+            aria-label="Symbol switcher"
+            className="flex items-center gap-1 overflow-x-auto"
+          >
+            {ACTIVE_SYMBOLS.map((sym) => {
+              const isSelected = sym === activeSymbol;
+              const symTick = ticks[sym];
+              const meta = SYMBOL_META[sym];
+              return (
+                <motion.button
+                  key={sym}
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  transition={{ duration: 0.12 }}
+                  onClick={() => {
+                    setActiveSymbol(sym);
+                    router.replace(`/terminal?symbol=${sym}`, { scroll: false });
+                  }}
+                  className={`relative flex items-center gap-2 px-2.5 py-1 rounded-md text-xs transition-colors shrink-0 cursor-pointer ${
+                    isSelected
+                      ? "text-white"
+                      : "text-[#71717A] hover:text-[#F4F4F5]"
+                  }`}
+                >
+                  {isSelected && (
+                    <motion.span
+                      layoutId="terminal-symbol-pill"
+                      transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                      className="absolute inset-0 rounded-md bg-[#18181B] border border-[#222226]"
+                    />
+                  )}
+                  <span className="relative z-10 font-medium">{meta.label}</span>
+                  {symTick && (
+                    <span className="relative z-10 hidden md:inline font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+                      {formatPrice(symTick.bid, sym)}
+                    </span>
+                  )}
+                </motion.button>
+              );
+            })}
           </nav>
         </div>
 
-        {/* Right Header Controls */}
-        <div className="flex items-center gap-3">
-          <StreamStatusPill />
+        {/* Live Price Strip + Minimal Nav + UserButton */}
+        <div className="flex items-center gap-5 shrink-0">
+          {activeTick && (
+            <div className="hidden xl:flex items-center gap-4 text-xs">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[11px] text-[#71717A]">Mark</span>
+                <span className="font-mono font-semibold text-white tabular-nums">
+                  ${formatPrice(activeTick.mid, activeSymbol)}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[11px] text-[#71717A]">Spread</span>
+                <span className="font-mono text-[#A1A1AA] tabular-nums">
+                  {formatPrice(activeTick.spread, activeSymbol)}
+                </span>
+              </div>
+            </div>
+          )}
 
-          {/* User Session */}
-          <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#1C1C1F] border border-[#222226] text-xs">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#FCD535]" />
-            <span className="text-[#71717A] font-sans">Trader:</span>
-            <span className="font-medium text-[#F4F4F5] font-sans">
-              {user?.firstName ?? user?.emailAddresses?.[0]?.emailAddress?.split("@")[0] ?? "Demo"}
-            </span>
-          </div>
+          <div className="h-4 w-px bg-[#222226] hidden xl:block" />
 
-          <ThemeToggle />
-          <UserButton />
+          <motion.div whileTap={{ scale: 0.97 }} transition={{ duration: 0.12 }} className="inline-flex">
+            <Link
+              href="/portfolio"
+              className="text-xs font-medium text-[#A1A1AA] hover:text-white transition-colors"
+            >
+              Portfolio
+            </Link>
+          </motion.div>
+
+          {isSignedIn ? (
+            <div className="flex items-center gap-3">
+              <SignOutButton redirectUrl="/">
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  transition={{ duration: 0.12 }}
+                  className="text-xs font-medium text-[#71717A] hover:text-white transition-colors cursor-pointer"
+                >
+                  Sign out
+                </motion.button>
+              </SignOutButton>
+              <UserButton />
+            </div>
+          ) : (
+            <motion.div whileTap={{ scale: 0.97 }} transition={{ duration: 0.12 }} className="inline-flex">
+              <Link
+                href="/sign-in"
+                prefetch={false}
+                className="rounded-md border border-[#222226] bg-[#18181B] px-2.5 py-1 text-xs font-medium text-[#F4F4F5] hover:border-[#3F3F46] transition-colors"
+              >
+                Sign in
+              </Link>
+            </motion.div>
+          )}
         </div>
       </header>
 
-      {/* ── Main Workspace Grid (Zero-Gap Institutional Split) ── */}
-      <div className="flex-1 grid grid-cols-12 gap-0 overflow-hidden bg-[#0B0B0C]">
-        {/* Column 1: Market Watch Sidebar (3 cols) */}
-        <aside className="col-span-3 border-r border-[#222226] bg-[#121214] flex flex-col overflow-hidden">
-          <div className="h-10 px-4 border-b border-[#222226] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <Layers className="w-3.5 h-3.5 text-[#FCD535]" />
-              <span className="font-serif font-bold text-xs uppercase tracking-wider text-[#FFFFFF]">
-                Watchlist
+      {/* ── Main CSS Grid Workspace ── */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] bg-[#09090B]">
+        {/* Left: Dominant Chart + Bottom Positions/Orders Dock */}
+        <div className="flex flex-col min-w-0 min-h-0 lg:border-r border-[#222226]">
+          {/* Chart Sub-Toolbar */}
+          <div className="h-10 px-4 border-b border-[#222226] bg-[#09090B] flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="flex items-baseline gap-2">
+                <span className="text-xs font-semibold text-white">
+                  {activeMeta.label}
+                </span>
+                <span className="hidden sm:inline text-[11px] text-[#71717A]">
+                  {activeMeta.name}
+                </span>
+              </div>
+
+              <div className="h-3.5 w-px bg-[#222226]" />
+
+              <div className="flex items-center gap-0.5">
+                {(["1m", "5m", "15m", "1h", "4h", "1D"] as const).map((tf) => (
+                  <motion.button
+                    key={tf}
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    transition={{ duration: 0.12 }}
+                    onClick={() => setTimeframe(tf)}
+                    className={`relative px-2 py-1 rounded-md font-mono text-[11px] transition-colors cursor-pointer ${
+                      timeframe === tf
+                        ? "text-[#FCD535] font-semibold"
+                        : "text-[#71717A] hover:text-[#F4F4F5]"
+                    }`}
+                  >
+                    {timeframe === tf && (
+                      <motion.span
+                        layoutId="timeframe-pill"
+                        transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                        className="absolute inset-0 rounded-md bg-[#18181B]"
+                      />
+                    )}
+                    <span className="relative z-10">{tf}</span>
+                  </motion.button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  chartDataSource === "binance"
+                    ? "bg-[#0ECB81]"
+                    : chartDataSource === "loading"
+                    ? "bg-[#71717A]"
+                    : "bg-[#FCD535]"
+                }`}
+              />
+              <span
+                className={
+                  chartDataSource === "binance"
+                    ? "text-[#A1A1AA]"
+                    : chartDataSource === "loading"
+                    ? "text-[#71717A]"
+                    : "text-[#FCD535]"
+                }
+              >
+                {chartDataSource === "binance"
+                  ? `Binance Live (${timeframe})`
+                  : chartDataSource === "fallback"
+                  ? `Mock Fallback (${timeframe})`
+                  : chartDataSource === "simulated"
+                  ? `Simulated (${timeframe})`
+                  : `Loading (${timeframe})`}
               </span>
             </div>
-            <span className="text-[10px] font-sans font-medium px-1.5 py-0.5 rounded-none bg-[#1C1C1F] text-[#71717A] border border-[#222226]">
-              {ACTIVE_SYMBOLS.length} Pairs
-            </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-[#222226]">
-            {ACTIVE_SYMBOLS.map((sym) => (
-              <MarketWatchItem key={sym} symbol={sym} />
-            ))}
+          {/* Dominant Full-Height CandleChart */}
+          <div className="flex-1 min-h-[380px] w-full bg-[#09090B] relative">
+            <CandleChart
+              symbol={activeSymbol}
+              timeframe={timeframe}
+              height={460}
+              onDataSourceChange={setChartDataSource}
+            />
           </div>
 
-          <div className="p-3 border-t border-[#222226] bg-[#0B0B0C] flex flex-col gap-1 shrink-0">
-            <div className="flex items-center gap-1.5 text-[#0ECB81] text-xs font-medium font-sans">
-              <Activity className="w-3.5 h-3.5" />
-              <span>Zero Slippage Matching</span>
-            </div>
-            <p className="text-[11px] text-[#71717A] font-sans">
-              Orders match top-of-book Binance WebSocket klines.
-            </p>
-          </div>
-        </aside>
-
-        {/* Column 2: Candlestick Viewport & Multi-Tab Dock (6 cols) */}
-        <main className="col-span-6 border-r border-[#222226] bg-[#121214] flex flex-col overflow-y-auto">
-          <div className="p-4 border-b border-[#222226] shrink-0">
-            <TerminalHeaderTicker />
-          </div>
-
-          {/* Timeframe Bar */}
-          <div className="h-9 px-4 border-b border-[#222226] flex items-center justify-between shrink-0 bg-[#0B0B0C]">
-            <div className="flex items-center gap-0.5">
-              {(["1m", "5m", "15m", "1h", "4h", "1D"] as const).map((tf) => (
-                <button
-                  key={tf}
-                  onClick={() => setTimeframe(tf)}
-                  className={`px-2.5 py-1 text-xs font-sans font-medium transition-colors cursor-pointer ${
-                    timeframe === tf
-                      ? "bg-[#1C1C1F] text-[#FFFFFF] border-b-2 border-[#FCD535] font-semibold"
-                      : "text-[#71717A] hover:text-[#A1A1AA] border-b-2 border-transparent"
-                  }`}
-                >
-                  {tf}
-                </button>
-              ))}
-            </div>
-
-            <div
-              className={`flex items-center gap-1.5 text-xs font-sans font-medium ${
-                activeSymbol === "BTCUSD" || activeSymbol === "ETHUSD"
-                  ? "text-[#0ECB81]"
-                  : "text-[#FCD535]"
-              }`}
-            >
-              <TrendingUp className="w-3.5 h-3.5" />
-              <span>
-                {activeSymbol === "BTCUSD" || activeSymbol === "ETHUSD"
-                  ? `Binance L2 Candlesticks (${timeframe})`
-                  : `Simulated Candlesticks (${timeframe})`}
-              </span>
-            </div>
-          </div>
-
-          {/* Chart Canvas */}
-          <div className="h-[520px] w-full bg-[#0B0B0C] relative shrink-0">
-            <CandleChart symbol={activeSymbol} timeframe={timeframe} height={520} />
-          </div>
-
-          {/* Bottom Multi-Tab Dock (Positions, History, Orders) */}
-          <div className="min-h-[260px] border-t border-[#222226] p-3 bg-[#121214] shrink-0 flex flex-col">
+          {/* Bottom Positions / Open Orders / History Dock */}
+          <div className="h-[236px] border-t border-[#222226] bg-[#111113] shrink-0 flex flex-col min-h-0">
             <TerminalBottomDock />
           </div>
-        </main>
+        </div>
 
-        {/* Column 3: Order Execution Ticket (3 cols) */}
-        <aside className="col-span-3 bg-[#121214] flex flex-col overflow-y-auto p-4 shrink-0">
+        {/* Right: Streamlined Order Ticket (320px fixed on desktop) */}
+        <aside className="bg-[#111113] p-4 overflow-y-auto border-t lg:border-t-0 border-[#222226] shrink-0">
           <OrderTicket />
         </aside>
       </div>
 
-      {/* ── Bottom Docked Status Bar (h-7, 28px) ── */}
-      <footer className="h-7 border-t border-[#222226] bg-[#0B0B0C] px-3 flex items-center justify-between text-[11px] text-[#71717A] font-sans shrink-0">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                health.apiStatus === "online"
-                  ? "bg-[#0ECB81]"
-                  : health.apiStatus === "degraded" || health.apiStatus === "checking"
-                  ? "bg-[#FCD535]"
-                  : "bg-[#F6465D]"
-              }`}
-            />
-            <span>
-              FastAPI:{" "}
-              {health.apiStatus === "online"
-                ? "Online"
-                : health.apiStatus === "degraded"
-                ? "Degraded"
-                : health.apiStatus === "checking"
-                ? "Checking..."
-                : "Offline"}
-            </span>
-          </div>
-          <div className="h-3 w-px bg-[#222226]" />
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                wsStatus === "connected"
-                  ? "bg-[#0ECB81]"
-                  : wsStatus === "connecting"
-                  ? "bg-[#FCD535]"
-                  : "bg-[#F6465D]"
-              }`}
-            />
-            <span>
-              Market WS:{" "}
-              {wsStatus === "connected"
-                ? "Live"
-                : wsStatus === "connecting"
-                ? "Connecting..."
-                : "Offline"}
-            </span>
-            {wsStatus === "connected" && wsLatency !== null && (
-              <span className="font-mono tabular-nums text-[#A1A1AA]">
-                ({wsLatency}ms)
-              </span>
-            )}
-          </div>
-          <div className="h-3 w-px bg-[#222226]" />
-          <div className="flex items-center gap-1.5" title={health.dbDetail}>
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                health.dbStatus === "connected"
-                  ? "bg-[#0ECB81]"
-                  : health.dbStatus === "mock" || health.dbStatus === "checking"
-                  ? "bg-[#FCD535]"
-                  : "bg-[#F6465D]"
-              }`}
-            />
-            <span>
-              {health.dbStatus === "connected"
-                ? "PostgreSQL: Connected"
-                : health.dbStatus === "mock"
-                ? "Database: In-Memory Mock"
-                : health.dbStatus === "checking"
-                ? "Database: Checking..."
-                : health.dbStatus === "degraded"
-                ? "PostgreSQL: Degraded"
-                : "PostgreSQL: Unreachable"}
-            </span>
-          </div>
+      {/* ── Subtle Single-Line Status Footer ── */}
+      <footer className="h-7 border-t border-[#222226] bg-[#09090B] px-4 flex items-center justify-between text-[11px] text-[#71717A] shrink-0">
+        <div className="flex items-center gap-3 font-mono tabular-nums">
+          <span>
+            API:{" "}
+            {health.apiStatus === "online"
+              ? "Online"
+              : health.apiStatus === "degraded"
+              ? "Degraded"
+              : health.apiStatus === "checking"
+              ? "Checking"
+              : "Offline"}
+          </span>
+          <span className="text-[#222226]">/</span>
+          <span title={health.dbDetail}>
+            DB:{" "}
+            {health.dbStatus === "connected"
+              ? "Connected"
+              : health.dbStatus === "mock"
+              ? "Mock"
+              : health.dbStatus === "checking"
+              ? "Checking"
+              : "Degraded"}
+          </span>
+          <span className="text-[#222226]">/</span>
+          <span>
+            WS:{" "}
+            {wsStatus === "connected"
+              ? `Live${wsLatency !== null ? ` (${wsLatency}ms)` : ""}`
+              : wsStatus === "connecting"
+              ? "Connecting"
+              : "Offline"}
+          </span>
         </div>
 
-        <div className="flex items-center gap-4">
-          <span>Institutional Paper Trading Core · 1:500 Leverage</span>
-        </div>
+        <span className="hidden sm:inline font-mono">
+          Zyntra Paper Engine · 1:500
+        </span>
       </footer>
     </div>
   );

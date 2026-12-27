@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type SVGProps } from "react";
+import { useEffect, useRef, useState, type FormEvent, type SVGProps } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -119,12 +119,16 @@ export function AuthPortal({
     ? signUpFetchStatus === "fetching"
     : signInFetchStatus === "fetching";
 
-  // Redirect authenticated sessions directly into the terminal.
+  const hasRedirectedRef = useRef(false);
+
+  // Redirect authenticated sessions directly into the terminal via full navigation
+  // so Clerk session cookies are sent cleanly without hanging on RSC soft-navigation fetches.
   useEffect(() => {
-    if (!isSsoCallback && isAuthLoaded && isSignedIn) {
-      router.replace(targetRedirectUrl);
+    if (!isSsoCallback && isAuthLoaded && isSignedIn && !hasRedirectedRef.current) {
+      hasRedirectedRef.current = true;
+      window.location.replace("/terminal");
     }
-  }, [isAuthLoaded, isSignedIn, isSsoCallback, router, targetRedirectUrl]);
+  }, [isAuthLoaded, isSignedIn, isSsoCallback]);
 
   const navigateWithDecorate = (decorateUrl: (url: string) => string) => {
     const destination = decorateUrl(targetRedirectUrl);
@@ -149,6 +153,19 @@ export function AuthPortal({
           navigateToSignIn={() => router.replace("/sign-in")}
           navigateToSignUp={() => router.replace("/sign-up")}
         />
+      </div>
+    );
+  }
+
+  if (isAuthLoaded && isSignedIn) {
+    return (
+      <div className="flex min-h-screen w-full flex-col items-center justify-center gap-3 bg-[#09090B] px-6 font-sans text-[#F4F4F5]">
+        <div className="flex items-center gap-2.5">
+          <span className="h-2.5 w-2.5 bg-[#FCD535] animate-pulse" />
+          <span className="font-mono text-xs uppercase tracking-[0.2em] text-[#A1A1AA]">
+            Redirecting to Terminal...
+          </span>
+        </div>
       </div>
     );
   }
@@ -705,6 +722,7 @@ export function AuthPortal({
                     Already have a desk account?{" "}
                     <Link
                       href="/sign-in"
+                      prefetch={false}
                       className="font-semibold text-[#FCD535] hover:underline"
                     >
                       Sign In
@@ -715,6 +733,7 @@ export function AuthPortal({
                     New to Zyntra?{" "}
                     <Link
                       href="/sign-up"
+                      prefetch={false}
                       className="font-semibold text-[#FCD535] hover:underline"
                     >
                       Create Account

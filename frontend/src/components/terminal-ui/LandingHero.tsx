@@ -135,6 +135,11 @@ export function LandingHero({
               <Link
                 key={navItem.label}
                 href={navItem.href}
+                prefetch={
+                  navItem.href.startsWith("/sign-in") || navItem.href.startsWith("/sign-up")
+                    ? false
+                    : undefined
+                }
                 className="group flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] transition-colors duration-200 hover:text-white"
               >
                 <span>{navItem.label}</span>
@@ -148,6 +153,7 @@ export function LandingHero({
           <div className="hidden md:block">
             <Link
               href={signInHref}
+              prefetch={false}
               className="rounded-lg border border-[#222226] bg-[#111113] px-5 py-2 text-sm font-medium text-[#F4F4F5] transition-all duration-200 hover:border-[#FCD535]/60 hover:bg-[#18181B]"
             >
               {signInText}
@@ -194,6 +200,11 @@ export function LandingHero({
                 <Link
                   key={navItem.label}
                   href={navItem.href}
+                  prefetch={
+                    navItem.href.startsWith("/sign-in") || navItem.href.startsWith("/sign-up")
+                      ? false
+                      : undefined
+                  }
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-between border-b border-[#222226] pb-3.5 text-lg font-medium text-[#F4F4F5] transition-colors hover:text-[#FCD535]"
                 >
@@ -205,6 +216,7 @@ export function LandingHero({
             <div className="mt-auto flex flex-col gap-3">
               <Link
                 href={signInHref}
+                prefetch={false}
                 onClick={() => setMobileMenuOpen(false)}
                 className="flex w-full items-center justify-center rounded-lg border border-[#222226] bg-[#111113] py-3 text-base font-medium text-[#F4F4F5]"
               >
@@ -276,6 +288,12 @@ export function LandingHero({
               {secondaryCtaText && (
                 <Link
                   href={secondaryCtaHref}
+                  prefetch={
+                    secondaryCtaHref.startsWith("/sign-in") ||
+                    secondaryCtaHref.startsWith("/sign-up")
+                      ? false
+                      : undefined
+                  }
                   className="group inline-flex items-center gap-2 rounded-lg border border-[#222226] bg-[#111113] px-6 py-3.5 text-sm font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F46] hover:bg-[#18181B] sm:text-base"
                 >
                   <span>{secondaryCtaText}</span>

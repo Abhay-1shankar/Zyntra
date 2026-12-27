@@ -192,7 +192,7 @@ export function useMarketStream() {
     };
 
     ws.onerror = (event: Event) => {
-      console.error(`[useMarketStream] WebSocket connection error on ${endpoint}:`, event);
+      console.warn(`[useMarketStream] WebSocket connection error on ${endpoint}:`, event);
       scheduleReconnect();
     };
 

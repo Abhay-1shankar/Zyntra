@@ -1,9 +1,11 @@
 """
 Market Data REST API Router.
 
-Provides real-time proxy endpoints for historical OHLC candlestick (kline) data
-backed by Binance's public REST API, with realistic institutional-grade
-OHLC fallback generation if the upstream API is rate-limited or unreachable.
+Provides historical OHLC candlestick (kline) data:
+  - BTCUSD / ETHUSD: fetched from Binance REST API across all supported intervals
+    (1m, 5m, 15m, 1h, 4h, 1D) and cached per `(symbol, interval)`.
+  - Simulated instruments (XAUUSD, EURUSD, US500): synthetic OHLC anchored to the
+    live simulated feed price (`X-Data-Source: simulated`).
 """
 
 import logging
@@ -12,22 +14,20 @@ import random
 import time
 from typing import Any, Dict, List
 
-import httpx
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
+
+from app.engine.binance_proxy import (
+    fetch_historical_klines,
+    get_latest_snapshot,
+    normalize_kline_interval,
+)
 
 logger = logging.getLogger("zyntra.market")
 
 router = APIRouter()
 
-BINANCE_REST_KLINES_URL = "https://data-api.binance.vision/api/v3/klines"
-
-# Asset symbol normalization to Binance spot tickers
-SYMBOL_MAP: Dict[str, str] = {
-    "BTCUSD": "BTCUSDT",
-    "ETHUSD": "ETHUSDT",
-    "XAUUSD": "PAXGUSDT",
-    "EURUSD": "EURUSDT",
-}
+# Symbols backed by live Binance WebSocket + REST klines
+BINANCE_LIVE_SYMBOLS = {"BTCUSD", "ETHUSD"}
 
 BASE_PRICES: Dict[str, float] = {
     "BTCUSD": 69420.50,
@@ -44,21 +44,21 @@ INTERVAL_SECONDS: Dict[str, int] = {
     "1h": 3600,
     "4h": 14400,
     "1d": 86400,
-    "1D": 86400,
 }
 
 
 def generate_fallback_klines(symbol: str, interval: str, limit: int = 200) -> List[Dict[str, Any]]:
     """
-    Generates deterministic, high-fidelity OHLC candles with realistic
-    bullish/bearish bodies, upper and lower wicks, and continuous price action.
+    Generates synthetic OHLC candles anchored to the latest tick snapshot
+    (working backwards from the current quote so historical bars meet live ticks cleanly).
     """
     clean_sym = symbol.upper()
-    base_price = BASE_PRICES.get(clean_sym, 100.0)
-    step_sec = INTERVAL_SECONDS.get(interval.lower(), 60)
+    snap = get_latest_snapshot(clean_sym)
+    anchor_close = float(snap["mid"]) if snap and snap.get("mid") else BASE_PRICES.get(clean_sym, 100.0)
+    tf = normalize_kline_interval(interval)
+    step_sec = INTERVAL_SECONDS.get(tf, 60)
     now_sec = int(time.time() // step_sec) * step_sec
 
-    # Calibrate realistic volatility
     if clean_sym == "EURUSD":
         volatility = 0.00035
         digits = 5
@@ -75,34 +75,29 @@ def generate_fallback_klines(symbol: str, interval: str, limit: int = 200) -> Li
         volatility = 55.0
         digits = 2
 
-    start_time = now_sec - (limit * step_sec)
-    current_open = base_price - (math.sin(limit * 0.08) * volatility * 8)
-    candles: List[Dict[str, Any]] = []
+    # Build backwards from anchor_close so the latest bar ends at anchor_close
+    reversed_candles: List[Dict[str, Any]] = []
+    current_close = anchor_close
 
     for i in range(limit):
-        candle_time = start_time + (i * step_sec)
-
-        # Wave cycle + stochastic noise
+        candle_time = now_sec - (i * step_sec)
         cycle = math.sin(i * 0.12) * (volatility * 0.55)
-        noise = (random.random() - 0.49) * volatility
+        noise = (random.random() - 0.5) * volatility
         delta = cycle + noise
 
-        open_p = current_open
-        close_p = open_p + delta
+        close_p = current_close
+        open_p = max(0.0001, close_p - delta)
 
         body_top = max(open_p, close_p)
         body_bottom = min(open_p, close_p)
-
-        # Upper and lower wicks ensure realistic shadow candles
         upper_wick = (random.random() * volatility * 0.65) + (volatility * 0.05)
         lower_wick = (random.random() * volatility * 0.65) + (volatility * 0.05)
 
         high_p = body_top + upper_wick
         low_p = max(0.0001, body_bottom - lower_wick)
-
         volume = round(random.uniform(10.0, 85.0), 4)
 
-        candles.append({
+        reversed_candles.append({
             "time": candle_time,
             "open": round(open_p, digits),
             "high": round(high_p, digits),
@@ -110,64 +105,35 @@ def generate_fallback_klines(symbol: str, interval: str, limit: int = 200) -> Li
             "close": round(close_p, digits),
             "volume": volume,
         })
-        current_open = close_p
+        current_close = open_p
 
-    return candles
+    reversed_candles.reverse()
+    return reversed_candles
 
 
 @router.get("/klines")
 async def get_klines(
+    response: Response,
     symbol: str = Query(default="BTCUSD", description="Platform symbol (e.g., BTCUSD, ETHUSD)"),
     interval: str = Query(default="1m", description="Candle interval: 1m, 5m, 15m, 1h, 4h, 1D"),
     limit: int = Query(default=200, ge=1, le=1000, description="Number of candles (default: 200)"),
 ) -> List[Dict[str, Any]]:
     """
-    Fetches real historical candlestick klines from Binance's public REST API.
-    Falls back gracefully to realistic synthetic OHLC candles if Binance is unreachable.
+    Returns historical candlestick klines with explicit `X-Data-Source` header
+    (`binance`, `simulated`, or `fallback`).
     """
     clean_sym = symbol.upper()
-    if clean_sym not in SYMBOL_MAP:
-        return generate_fallback_klines(clean_sym, interval, limit)
-    binance_symbol = SYMBOL_MAP[clean_sym]
-    binance_interval = interval.lower()
-    if binance_interval == "1d":
-        binance_interval = "1d"
+    tf = normalize_kline_interval(interval)
 
-    try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
-            resp = await client.get(
-                BINANCE_REST_KLINES_URL,
-                params={
-                    "symbol": binance_symbol,
-                    "interval": binance_interval,
-                    "limit": min(limit, 1000),
-                },
-            )
-            if resp.status_code == 200:
-                raw_data = resp.json()
-                if isinstance(raw_data, list) and len(raw_data) > 0:
-                    candles: List[Dict[str, Any]] = []
-                    for entry in raw_data:
-                        # Binance format: [open_time, open, high, low, close, volume, ...]
-                        candles.append({
-                            "time": int(entry[0] // 1000),
-                            "open": float(entry[1]),
-                            "high": float(entry[2]),
-                            "low": float(entry[3]),
-                            "close": float(entry[4]),
-                            "volume": float(entry[5]),
-                        })
-                    logger.info(
-                        f"Delivered {len(candles)} real Binance klines for {binance_symbol} ({binance_interval})."
-                    )
-                    return candles
-    except httpx.TimeoutException:
-        logger.info(
-            f"Binance REST upstream timed out (>1.5s) for {binance_symbol} ({interval}). Serving fallback OHLC."
-        )
-    except Exception as exc:
-        logger.warning(
-            f"Binance REST klines unreachable for {binance_symbol} ({interval}): {exc}. Serving fallback OHLC."
-        )
+    if clean_sym not in BINANCE_LIVE_SYMBOLS:
+        response.headers["X-Data-Source"] = "simulated"
+        return generate_fallback_klines(clean_sym, tf, limit)
 
-    return generate_fallback_klines(clean_sym, interval, limit)
+    candles = await fetch_historical_klines(clean_sym, interval=tf, limit=limit)
+    if candles:
+        response.headers["X-Data-Source"] = "binance"
+        return candles
+
+    logger.warning(f"All Binance REST klines endpoints unreachable for {clean_sym} ({tf}). Returning fallback.")
+    response.headers["X-Data-Source"] = "fallback"
+    return generate_fallback_klines(clean_sym, tf, limit)

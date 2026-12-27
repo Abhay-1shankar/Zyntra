@@ -1,9 +1,12 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
-// Public marketing, authentication, and health probe routes
+// Public routes (including /terminal and /portfolio to avoid RSC/cookie-sync bounce loops
+// with Clerk client sessions; backend FastAPI routes enforce Clerk JWT verification).
 const isPublicRoute = createRouteMatcher([
   "/",
+  "/terminal(.*)",
+  "/portfolio(.*)",
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/api/health(.*)",
@@ -11,7 +14,6 @@ const isPublicRoute = createRouteMatcher([
 
 export default clerkMiddleware(async (auth, req) => {
   if (!isPublicRoute(req)) {
-    // Protect /terminal, /portfolio, and private routes via Clerk auth
     await auth.protect();
   }
 

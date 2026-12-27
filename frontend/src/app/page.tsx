@@ -27,10 +27,10 @@ export default function HomePage() {
             <Link href="/portfolio" className="transition-colors hover:text-white">
               Portfolio
             </Link>
-            <Link href="/sign-in" className="transition-colors hover:text-white">
+            <Link href="/sign-in" prefetch={false} className="transition-colors hover:text-white">
               Sign in
             </Link>
-            <Link href="/sign-up" className="transition-colors hover:text-[#FCD535]">
+            <Link href="/sign-up" prefetch={false} className="transition-colors hover:text-[#FCD535]">
               Create Account
             </Link>
           </div>

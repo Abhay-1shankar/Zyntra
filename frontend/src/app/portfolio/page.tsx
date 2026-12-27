@@ -12,7 +12,7 @@
  */
 import * as React from "react";
 import Link from "next/link";
-import { UserButton, useAuth } from "@clerk/nextjs";
+import { SignOutButton, UserButton, useAuth } from "@clerk/nextjs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useMarketStream } from "@/hooks/use-market-stream";
 import { useBackendHealth } from "@/hooks/use-backend-health";
@@ -274,7 +274,7 @@ function RiskEditModal({
 }
 
 export default function PortfolioPage() {
-  const { getToken } = useAuth();
+  const { isSignedIn, getToken } = useAuth();
 
   // Initialize live market data stream & backend health polling
   useMarketStream();
@@ -513,7 +513,27 @@ export default function PortfolioPage() {
           </div>
 
           <ThemeToggle />
-          <UserButton />
+          {isSignedIn ? (
+            <div className="flex items-center gap-3">
+              <SignOutButton redirectUrl="/">
+                <button
+                  type="button"
+                  className="text-xs font-medium text-[#71717A] hover:text-white transition-colors cursor-pointer"
+                >
+                  Sign out
+                </button>
+              </SignOutButton>
+              <UserButton />
+            </div>
+          ) : (
+            <Link
+              href="/sign-in"
+              prefetch={false}
+              className="rounded-md border border-[#222226] bg-[#18181B] px-2.5 py-1 text-xs font-medium text-[#F4F4F5] hover:border-[#3F3F46] transition-colors"
+            >
+              Sign in
+            </Link>
+          )}
         </div>
       </header>
 
